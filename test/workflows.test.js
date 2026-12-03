@@ -34,3 +34,8 @@ test('dead-space sequence is ordered, measured, preserves soft words and retains
  assert.ok(!workflowOps({steps:[{type:'assemble'}]},p).length,'an existing cut is preserved');
  const a=timelineRevision(p);p.version+=1;assert.equal(timelineRevision(p),a,'activity updates do not invalidate edits');p.clips[0].out-=.1;assert.notEqual(timelineRevision(p),a);
 });
+
+test('dead-space cutting retains an entirely silent screen recording',()=>{
+ const p=newProject({name:'Silent demo'});p.assets.a1={id:'a1',name:'screen recording',kind:'video',duration:3,hasAudio:true};applyOp(p,{op:'add_clip',asset:'a1'});
+ const env={rate:100,rms:Array(300).fill(0),peak:Array(300).fill(0)};applyOp(p,{op:'remove_silences',track:'V1'},{loadEnv:()=>env});assert.equal(projectDuration(p),3);assert.equal(p.clips.length,1);
+});

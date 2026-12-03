@@ -446,6 +446,9 @@ export function applyOp(p, a, ctx = {}) {
         const env = ctx.loadEnv?.(c.asset); if (!env) { skipped.push(label(p, c)); continue; }
         const r = findPauses(env, { threshold_db: a.threshold_db, min_silence: minS, from: c.in, to: c.out });
         info.push(`${label(p, c)}: noise floor ${r.floor_db} dB, speech ${r.speech_db} dB, threshold ${r.threshold_db} dB`);
+        // A silent screen recording is still useful footage. Never delete an entire
+        // silent section merely because it has an empty audio track.
+        if(r.pauses.length===1&&r.pauses[0].start<=c.in+.05&&r.pauses[0].end>=c.out-.05){skipped.push(label(p,c)+' (entirely silent footage retained)');continue;}
         for (const s of r.pauses) {
           // At the very head/tail of a clip there is no word on that side to protect, so no air is kept there.
           const si = s.start <= c.in + 0.05 ? c.in : s.start + before, so = s.end >= c.out - 0.05 ? c.out : s.end - after;
