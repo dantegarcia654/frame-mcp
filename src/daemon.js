@@ -1,3 +1,4 @@
+import { createWorkflows, workflowOps, timelineRevision } from './workflows.js';
 import { createPromptRunner } from './prompt-jobs.js';
 import { applyRevision, revertRevision } from './revisions.js';
 // The Frame daemon: one local process that owns projects, serves the live UI and executes every tool call.
@@ -23,6 +24,7 @@ import { drawTextsHeadless } from './text.js';
 import { textKey } from '../ui/text-draw.js';
 import { speechCutoffs, cutoffLines, deadAir, deadAirLines } from './speechcheck.js';
 
+const workflowStore=createWorkflows({dir:process.env.FRAME_WORKFLOWS_DIR||path.join(HOME,'workflows')});
 const UI_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'ui');
 const PACE = Number(process.env.FRAME_PACE ?? 140);
 const promptRunner = createPromptRunner({ publish: (p) => emitPromptUpdate(p) });   // ported from the Codex live prototype
@@ -604,6 +606,56 @@ async function saveClipToLibrary(p, id, wanted) {
 
 // ───────────────────────── tools
 const handlers = {
+  async frame_workflow(a) {
+    if(a.action==='list')return [text(JSON.stringify({workflows:workflowStore.list()}))];
+    if(a.action==='save')return [text(JSON.stringify({workflow:workflowStore.save(a.workflow,a.expected_version)}))];
+    if(a.action!=='run')throw new Error('Workflow action must be list, save or run.');
+    const p=current(a.project_id),w=workflowStore.read(a.name),expected=a.expected_rev||timelineRevision(p);
+    if(p.paused)throw new Error('FRAME is paused. Resume before running a skill.');
+    if(expected!==timelineRevision(p))throw new Error('The timeline changed. Refresh and retry your edit.');
+    if(w.steps.some(s=>s.type==='cut_deadspace'))await awaitPrep(p,Object.keys(p.assets),['transcript']);
+    if(w.steps.some(s=>s.type==='cut_deadspace')){const targets=p.clips.some(c=>c.track==='V1')?p.clips.filter(c=>c.track==='V1').map(c=>p.assets[c.asset]):Object.values(p.assets).filter(a=>a.kind==='video');if(!targets.length||targets.some(a=>!a?.hasAudio||!loadEnv(p)(a.id)))throw new Error('Measured audio is required for every footage section. Import speech footage before /cut_deadspace.');}
+    if(p.paused)throw new Error('FRAME was paused while the skill was preparing.');
+    if(expected!==timelineRevision(p))throw new Error('The timeline changed. Refresh and retry your edit.');
+    // Sound files live outside releases. Importing changes the asset revision; guard
+    // concurrent picture edits separately, then use the freshly prepared revision.
+    const layout=()=>JSON.stringify([p.width,p.height,p.fps,p.clips]),beforeLayout=layout(),sounds={};
+    for(const step of w.steps.filter(s=>s.type==='click_on_cuts')){
+      const key=JSON.stringify(step.sound||'mouse_click');if(sounds[key])continue;
+      const ref=step.sound&&step.sound!=='mouse_click'?step.sound:{pack:'frame-built-in-sounds',item:'mouse-click'};
+      let pk=packs.getPack(ref.pack);
+      if((!pk||!pk.items.some(i=>i.id===ref.item))&&(!step.sound||step.sound==='mouse_click')){
+        pk=(await packs.savePack({name:'FRAME built-in sounds',description:'Original synthesized FRAME sounds',items:[{path:fileURLToPath(new URL('../skills/click-on-cuts/assets/mouse-click.wav',import.meta.url)),name:'mouse-click',kind:'sfx',desc:'Original synthesized generic mouse click',source:'FRAME built-in synthesis'}]})).pack;
+      }
+      if(!pk)throw new Error('No saved audio pack '+ref.pack);
+      const file=packs.packFile(pk,ref.item),info=await media.probe(file);
+      if(info.kind!=='audio'||!(info.duration>=.03&&info.duration<=2))throw new Error('Choose a short audio click (0.03–2 seconds).');
+      const asset=await importOne(p,file,{why:'Reusable click-on-cuts sound'});asset.pack=ref;sounds[key]=asset.id;
+    }
+    if(beforeLayout!==layout())throw new Error('The timeline changed while preparing the sound. Refresh and retry.');
+    if(p.paused)throw new Error('FRAME was paused while the skill was preparing.');
+    const preparedRev=timelineRevision(p),ops=workflowOps(w,p,{selected:a.selected,sounds});
+    const draft=structuredClone(p);for(const op of ops)applyOp(draft,op,{loadEnv:loadEnv(p)});
+    if(timelineRevision(draft)===preparedRev)return [text(JSON.stringify({workflow:w.name,version:w.version,changed:false}))];
+    const result=await handlers.frame_edit({project_id:p.id,ops,fast:true,atomic:true,expected_rev:preparedRev,agent:a.agent||'Editing skill',summary:`/${w.name} · v${w.version}`});
+    const failed=result.find(c=>c.type==='text'&&/✗/.test(c.text));if(failed)throw new Error(failed.text);
+    p.workflowRuns=[...(p.workflowRuns||[]),{name:w.name,version:w.version,at:new Date().toISOString()}].slice(-100);save(p);
+    return [text(JSON.stringify({workflow:w.name,version:w.version,changed:timelineRevision(p)!==expected,duration:projectDuration(p)}))];
+  },
+  async frame_editor(a) {
+    const p=current(a.project_id),b=a.request||{};
+    if(a.expected_rev&&a.expected_rev!==timelineRevision(p))throw new Error('The timeline changed. Refresh and retry your edit.');
+    if(b.action?.startsWith('workflow_'))return handlers.frame_workflow({...b,action:b.action.slice(9),project_id:p.id,expected_rev:a.expected_rev});
+    if(b.action==='prompt'&&b.text?.startsWith('/'))return handlers.frame_workflow({action:'run',name:b.text.trim().slice(1),project_id:p.id,expected_rev:a.expected_rev,selected:b.clip});
+    if(!['ops','undo','redo','pause','resume','revert_revision','cutout'].includes(b.action))throw new Error('Use ChatGPT for this action.');
+    if(b.action==='ops'){
+      if(!Array.isArray(b.ops)||!b.ops.length||b.ops.length>100)throw new Error('Provide 1–100 editing operations.');
+      const allowed=new Set(['add_clip','add_text','add_effect','update_clip','patch_graphic','trim_clip','extend_clip','slip_clip','split_clip','delete_clip','cut_range','remove_silences','set_project']);
+      if(b.ops.some(o=>!allowed.has(o.op)))throw new Error('Unsupported manual editing operation.');
+      const draft=structuredClone(p);for(const op of b.ops)applyOp(draft,op,{loadEnv:loadEnv(p)});
+    }
+    const r=await uiAction({...b,project:p.id});if(r.error)throw new Error(r.error);return [text(JSON.stringify(r))];
+  },
   async frame_start(a) {
     if (a.action === 'list') { const l = listProjects(); return [text(l.length ? l.map((x) => `${x.id} · "${x.name}" · ${x.duration}s · ${x.clips} clips · ${new Date(x.updatedAt).toLocaleString()}`).join('\n') : 'No projects yet.')]; }
     const wantProfile = a.profile || (a.project_id ? current(a.project_id).profile : null);
@@ -719,6 +771,8 @@ const handlers = {
       const tracks = new Set(a.ops.map((o) => o.source_track || o.source || 'V1'));
       await awaitPrep(p, p.clips.filter((c) => tracks.has(c.track) && c.asset).map((c) => c.asset), ['transcript']);
     }
+    if(a.expected_rev&&a.expected_rev!==timelineRevision(p))throw new Error('The timeline changed. Refresh and retry your edit.');
+    if(a.atomic){const draft=structuredClone(p);for(const op of a.ops)applyOp(draft,op,{loadEnv:loadEnv(p)});}
     snapshot(p);
     const fast = a.fast === true, focuses = new Map(), touched = new Set();
     const feedEntries = [], revisions = [];
@@ -996,6 +1050,31 @@ const handlers = {
       throw e;
     }
   },
+
+  // Live preview for remote hosts: a small, fast MP4 of the timeline exactly as it is now, drawn by the same
+  // ffmpeg graph as the export. It is NOT an export: it never changes the project and is not added to its
+  // renders, events or feed. Not listed as an MCP tool; the remote studio calls it.
+  async frame_preview_video(a) {
+    const p = current(a.project_id);
+    const D = projectDuration(p); if (!D) throw new Error('The timeline is empty — nothing to preview.');
+    if (typeof a.file !== 'string' || !path.isAbsolute(a.file) || !a.file.endsWith('.mp4')) throw new Error('An absolute .mp4 output file is required.');
+    const version = p.version;
+    const { missing } = await ensureRasters(p, 3000);
+    await awaitPrep(p, effectAssets(p));
+    const pv = liveStack(p), fx = await drawEffects(p, { window: [0, D], view: pv });
+    const maxHeight = Number.isFinite(a.max_height) ? Math.max(180, Math.min(1080, a.max_height)) : 640;
+    const scale = Math.min(1, maxHeight / p.height);
+    const g = buildGraph(pv, { rasters: p.rasters, effects: fx.drawn, assetPath: assetPath(p), scale, loudnorm: false });
+    mkdirp(path.dirname(a.file));
+    const part = a.file.replace(/\.mp4$/, `.${process.pid}.${Date.now()}.part.mp4`);
+    try {
+      await runFfmpeg(ffmpegArgs(g, part, { quality: 'draft' }), D, () => {});
+      fs.renameSync(part, a.file);
+    } finally { fs.rmSync(part, { force: true }); }
+    const info = await media.probe(a.file);
+    return [text(JSON.stringify({ file: a.file, project_id: p.id, version, duration: info.duration, width: info.width, height: info.height,
+      bytes: fs.statSync(a.file).size, missing_text: missing.length, effect_problems: fx.problems.length }))];
+  },
 };
 
 const MUTATING = new Set(['frame_pack', 'frame_import', 'frame_edit', 'frame_cut_silence', 'frame_render', 'frame_step', 'frame_transcribe', 'frame_camera_move', 'frame_cutout']);
@@ -1025,7 +1104,7 @@ async function callTool(name, args) {
       const content = await h(args || {});
       p = currentId ? load(currentId) : p;
       if (p && p.status.state === 'waiting') p.status = { state: 'active', label: 'Claude is editing' };
-      const extra = userInput(p);
+      const extra = name==='frame_editor'||(name==='frame_workflow'&&args.action!=='run')?'':userInput(p);
       if (extra) content.push(text(extra.trim()));
       return { content };
     } catch (e) {
@@ -1042,7 +1121,9 @@ async function callTool(name, args) {
 async function uiAction(b) {
   const p = b.project ? load(b.project) : currentId ? load(currentId) : null;
   if (b.action === 'open') { if (load(b.id)) { setCurrent(b.id); emit(null); } return { ok: true }; }
+  if (b.action==='workflow_list'||b.action==='workflow_save') {const r=await handlers.frame_workflow({...b,action:b.action.slice(9)});return JSON.parse(r[0].text);}
   if (!p) return { error: 'no project' };
+  if(b.action==='workflow_run'||(b.action==='prompt'&&b.text?.startsWith('/'))){const r=await handlers.frame_workflow({...b,action:'run',name:b.name||b.text.trim().slice(1),project_id:p.id});return JSON.parse(r[0].text);}
   const say = (kind, t) => { p.inbox.push({ id: uid('i_'), ts: Date.now(), kind, text: t }); };
   const uiAuthor=b.test_context==='automated-ui-check'?{type:'agent',name:'Codex UI check',method:b.surface==='canvas'?'Canvas controls (automated check)':'Inspector / timeline (automated check)'}:{type:'human',name:'You',method:b.surface==='canvas'?'Canvas controls':'Inspector / timeline'};
   switch (b.action) {
@@ -1116,9 +1197,9 @@ export function startDaemon() {
       const url = new URL(req.url, BASE); const parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
       if (req.method === 'GET') {
         if (url.pathname === '/') return sendFile(req, res, path.join(UI_DIR, 'index.html'));
-        if (['app.js', 'text-draw.js', 'effects.js', 'live-graphics.js', 'timeline-groups.js', 'revision-controls.js', 'canvas-geometry.js', 'clip-move.js', 'official-brand-assets.js', 'fx-render.html', 'style.css', 'favicon.svg'].includes(parts[0]) && parts.length === 1) return sendFile(req, res, path.join(UI_DIR, parts[0]));
+        if (['app.js', 'text-draw.js', 'effects.js', 'live-graphics.js', 'timeline-groups.js', 'revision-controls.js', 'canvas-geometry.js', 'clip-move.js', 'official-brand-assets.js', 'workflow-controls.js', 'fx-render.html', 'style.css', 'favicon.svg'].includes(parts[0]) && parts.length === 1) return sendFile(req, res, path.join(UI_DIR, parts[0]));
         if ((parts[0] === 'fxin' || (parts[0] === 'api' && parts[1] === 'fxjob')) && await handleJobRequest(req, res, parts, body)) return;
-        if (url.pathname === '/api/ping') return json(res, { name: 'frame', version: VERSION, pid: process.pid, clients: clients.size });
+        if (url.pathname === '/api/ping') return json(res, { name: 'frame', version: VERSION, pid: process.pid, clients: clients.size, home: HOME });
         if (url.pathname === '/api/packs') return json(res, { packs: packs.listPacks() });
         if (parts[0] === 'pack' && parts.length === 3) { const pk = packs.getPack(parts[1]); const f = pk && pk.items.find((i) => i.file === parts[2]); return f ? sendFile(req, res, path.join(HOME, 'packs', pk.id, f.file), 'private, max-age=3600') : res.writeHead(404).end(); }
         if (url.pathname === '/api/tools') return json(res, { tools: TOOLS, instructions: INSTRUCTIONS });

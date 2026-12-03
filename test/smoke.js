@@ -44,10 +44,11 @@ const decideMock = http.createServer((req, res) => {
 });
 await new Promise((r) => decideMock.listen(4794, '127.0.0.1', r));
 const daemon = spawn(process.execPath, [path.join(root, 'bin/frame.js'), 'serve'], { env, stdio: 'ignore' });
-for (let i = 0; i < 40; i++) { try { await fetch(`${base}/api/ping`); break; } catch { await new Promise((r) => setTimeout(r, 100)); } }
+
 const call = async (name, args = {}) => { const r = await (await fetch(`${base}/api/call`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, arguments: args }) })).json(); return { ...r, text: r.content.map((c) => c.text || '').join('\n') }; };
 
 try {
+  let ready=false;const deadline=Date.now()+60000;while(Date.now()<deadline){if(daemon.exitCode!==null)throw new Error('Scratch engine exited before starting.');try{const r=await fetch(`${base}/api/ping`,{signal:AbortSignal.timeout(1000)});const j=await r.json();if(r.ok&&j.home===env.FRAME_HOME){ready=true;break;}}catch{}await new Promise(r=>setTimeout(r,100));}if(!ready)throw new Error('Scratch engine did not start within 60 seconds.');
   let r = await call('frame_start', { name: 'smoke', aspect: '16:9' });
   ok('frame_start', /Frame is live/.test(r.text));
   const eventProjectId = r.text.match(/\((p_[a-z0-9]+)\)/)?.[1];
@@ -72,6 +73,8 @@ try {
   // The test clip ends in silence; cutting it must not leave a few frames of dead air behind as their own clip.
   const v1 = [...(r.text.split('\nV1:\n')[1] || '').split(/\n\S/)[0].matchAll(/· ([\d.]+)–([\d.]+)s ·/g)].map((m) => m[2] - m[1]);
   ok('remove_silences leaves no scraps of dead air', v1.length > 0 && Math.min(...v1) >= 0.1, `${v1.length} clips on V1, shortest ${Math.min(...v1).toFixed(2)}s`);
+  const skills=await call('frame_workflow',{action:'list'});
+  ok('optional click-on-cuts skill is discoverable', !skills.isError && JSON.parse(skills.text).workflows.some(w=>w.name==='click_on_cuts'));
   r = await call('frame_view', { t: 1 });
   ok('frame_view returns an image', r.content.some((c) => c.type === 'image' && c.data.length > 2000));
   await fetch(`${base}/api/ui`, { method: 'POST', body: JSON.stringify({ action: 'message', text: 'make it shorter' }) });

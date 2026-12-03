@@ -10,6 +10,12 @@ if (cmd === 'serve') {
   (await import('../src/daemon.js')).startDaemon();
 } else if (cmd === 'mcp') {
   (await import('../src/mcp.js')).startMcp();
+} else if (cmd === 'tunnel') {
+  // frame tunnel [--port 4777] — a stable public HTTPS address for `frame remote --public-url`
+  await (await import('../src/remote-run.js')).tunnelMain(rest);
+} else if (cmd === 'remote') {
+  // frame remote [--tunnel cloudflare|none] [--public-url https://…] [--port 4777] — remote MCP for ChatGPT, see docs/REMOTE-STUDIO.md
+  await (await import('../src/remote-run.js')).main(rest);
 } else if (cmd === 'call') {
   // frame call <tool> '<json args>' — drive Frame from a shell exactly as an MCP client would.
   const { call } = await import('../src/mcp.js');
@@ -50,6 +56,8 @@ if (cmd === 'serve') {
   console.log(`Frame ${VERSION} — the live editing room for Claude
 
   frame mcp       run as an MCP server over stdio (what your MCP client launches)
+  frame remote    run the remote MCP studio for ChatGPT (OAuth + HTTPS tunnel)
+  frame tunnel    keep a public HTTPS address for "frame remote --public-url"
   frame install   register Frame with Claude Code
   frame open      open the Frame window
   frame doctor    check ffmpeg / whisper / chrome / cutout / service

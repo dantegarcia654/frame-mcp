@@ -96,6 +96,7 @@ Ops:
 • split_clip {id, at} — at = timeline seconds.
 • delete_clip {id | ids, ripple?} — ripple true closes the gap on all tracks, "track" only on its own track.
 • cut_range {from, to, tracks?, ripple?} — remove a span of the timeline (default: every track, gap closed).
+• click_on_cuts {asset, source_track?, track?, volume?} — synchronize editable audio clicks at contiguous picture cuts. Only replaces its own tagged clicks; use frame_workflow for the packaged sound.
 • remove_silences {track?, style?, min_silence?, keep?, threshold_db?, dry_run?} — same as the frame_cut_silence tool (prefer that tool). Adaptive: measures each clip's own noise floor, no threshold guessing.
 • add_text {text, start, duration, track?, style?}
 • add_effects_at_words {stop?, params?, only?, max?, min?, track?, source_track?} — the effects-reel recipe in one op: the person says each effect's name (its cue words, listed by frame_effects) and that effect starts on the word, running until the next cue or a stop word (e.g. stop:["comment"] for a call to action), at most max seconds (default 3). params:{blow_away:{plate:"a2"}} sets per-effect settings. Reports what it placed, what it heard, and which effects were never said.
@@ -253,3 +254,5 @@ The swarm knows what a shot shows, not which moment is best: always do the Direc
     } },
   },
 ];
+
+TOOLS.push({name:'frame_workflow',description:'List, save, or run a personal, versioned editing skill. /cut_deadspace assembles imported footage and cuts measured pauses. Saved skills persist across chats and restarts; use expected_version when saving an update.',inputSchema:{type:'object',properties:{action:{type:'string',enum:['list','save','run']},project_id:{type:'string'},name:{type:'string'},workflow:{type:'object'},expected_version:{type:'integer'},expected_rev:{type:'string'},selected:{type:'string'}},required:['action']}});

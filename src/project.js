@@ -214,6 +214,27 @@ export function applyOp(p, a, ctx = {}) {
       const total = a.ranges.reduce((s, r) => s + (r.out - r.in), 0);
       return { text: `Kept ${a.ranges.length} range${a.ranges.length > 1 ? 's' : ''} of ${p.assets[a.asset].name} (${round(total, 1)}s) on ${a.track || 'V1'}`, clipIds: ids, t: first };
     }
+    case 'click_on_cuts': {
+      const asset=p.assets[a.asset],source=a.source_track||'V1',track=a.track||'A3',volume=a.volume??.5;
+      if(!asset||asset.kind!=='audio'||!Number.isFinite(asset.duration)||asset.duration<.03||asset.duration>2)throw new Error('Choose a short audio click (0.03–2 seconds).');
+      if(!/^V[1-9][0-9]*$/.test(source)||!/^A[1-9][0-9]*$/.test(track)||!Number.isFinite(volume)||volume<0||volume>2)throw new Error('Invalid click track or volume.');
+      const picture=trackClips(p,source).filter(c=>['video','image'].includes(c.kind));
+      const cuts=picture.filter((c,i)=>i>0&&Math.abs(c.start-end(picture[i-1]))<=.5/p.fps&&c.start>0);
+      const pictureEnd=Math.max(0,...picture.map(end));
+      const managed=p.clips.filter(c=>c.automation?.kind==='click_on_cuts'&&c.automation.source_track===source);
+      if(cuts.length)ensureTrack(p,track);
+      const retained=new Set(),ids=[];let added=0,updated=0;
+      for(const cut of cuts){
+        let c=managed.find(c=>c.automation.anchor_clip===cut.id&&!retained.has(c.id));
+        const props={asset:asset.id,track,start:round(cut.start),in:0,out:round(Math.min(asset.duration,pictureEnd-cut.start)),speed:1,volume,muted:false,fadeIn:.0005,fadeOut:.003,label:'Mouse click · cut'};
+        if(c){if(Object.entries(props).some(([k,v])=>c[k]!==v)){Object.assign(c,props);updated++;}}
+        else{c=addClip(p,props);c.automation={kind:'click_on_cuts',source_track:source,anchor_clip:cut.id};added++;}
+        retained.add(c.id);ids.push(c.id);
+      }
+      const obsolete=new Set(managed.filter(c=>!retained.has(c.id)).map(c=>c.id));
+      p.clips=p.clips.filter(c=>!obsolete.has(c.id));
+      return {text:`Click on cuts: ${cuts.length} boundaries on ${source}; ${added} added, ${updated} updated, ${obsolete.size} removed. Existing music and manual audio retained.`,clipIds:ids,t:cuts[0]?.start??null};
+    }
     case 'add_text': {
       if (!a.text) throw new Error('add_text needs text.');
       const track = a.track || 'T1'; ensureTrack(p, track);
@@ -446,11 +467,18 @@ export function applyOp(p, a, ctx = {}) {
         const env = ctx.loadEnv?.(c.asset); if (!env) { skipped.push(label(p, c)); continue; }
         const r = findPauses(env, { threshold_db: a.threshold_db, min_silence: minS, from: c.in, to: c.out });
         info.push(`${label(p, c)}: noise floor ${r.floor_db} dB, speech ${r.speech_db} dB, threshold ${r.threshold_db} dB`);
+        // A silent screen recording is still useful footage. Never delete an entire
+        // silent section merely because it has an empty audio track.
+        if(r.pauses.length===1&&r.pauses[0].start<=c.in+.05&&r.pauses[0].end>=c.out-.05){skipped.push(label(p,c)+' (entirely silent footage retained)');continue;}
         for (const s of r.pauses) {
           // At the very head/tail of a clip there is no word on that side to protect, so no air is kept there.
           const si = s.start <= c.in + 0.05 ? c.in : s.start + before, so = s.end >= c.out - 0.05 ? c.out : s.end - after;
           const a0 = Math.max(si, c.in), b0 = Math.min(so, c.out);
           if (b0 - a0 < 0.1) continue;
+          // Soft words may sit below the waveform threshold. Never remove a measured pause
+          // that overlaps a timed word; a transcript alone is never used to propose a cut.
+          const words=p.assets[c.asset]?.transcript?.words||[];
+          if(words.some(w=>Number.isFinite(w.start)&&Number.isFinite(w.end)&&w.end+.04>a0&&w.start-.04<b0))continue;
           ranges.push([c.start + (a0 - c.in) / c.speed, c.start + (b0 - c.in) / c.speed]);
         }
       }
