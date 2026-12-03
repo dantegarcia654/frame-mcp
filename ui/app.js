@@ -304,6 +304,7 @@ function renderFeed() {
 }
 const composer = $('#composer textarea');
 function sendMessage() { const v = composer.value.trim(); if (!v || !P) return; post({ action: 'prompt', text: v, t: T, clip: sel }); composer.value = ''; }
+$('#composer button').type='button';$('#composer button').onclick=e=>{e.preventDefault();sendMessage();};
 $('#composer').onsubmit = (e) => { e.preventDefault(); sendMessage(); };
 composer.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); } };
 
