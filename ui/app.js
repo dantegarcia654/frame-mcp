@@ -1,3 +1,4 @@
+import { mountWorkflows } from './workflow-controls.js';
 import { moveAt } from './clip-move.js';
 import { graphicBounds, graphicTransform } from './canvas-geometry.js';
 import { PROPERTY_LABELS } from './revision-controls.js';
@@ -5,6 +6,8 @@ import { timelineRows } from './timeline-groups.js';
 // Frame UI. Shows the daemon's project state live, previews the timeline in real time, and lets the human edit the same timeline.
 import { drawText, rasterText, textKey, reflowLines } from './text-draw.js';
 import { EFFECTS, drawEffect, trackAt, placeRect, mapBox, effectTime } from './effects.js';
+const remote = window.FRAME_REMOTE;
+const urlFor = path => remote ? remote.url(path) : path;
 const $ = (s) => document.querySelector(s);
 const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; };
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -14,6 +17,7 @@ const dur = (c) => (c.out - c.in) / (c.speed || 1);
 const end = (c) => c.start + dur(c);
 let activePromptControl=null;
 function post(body){
+  if(remote)return remote.post(body).catch(e=>{toast(e.message);return {error:e.message};});
   const job=activePromptControl;
   const payload={...body,...(job?{prompt_job:{id:job.id,client:job.client}}:{})};
   if(new URLSearchParams(location.search).has('automation_check'))payload.test_context='automated-ui-check';
@@ -35,6 +39,7 @@ const seenUi = new Set();
 
 // ───────────────────────── state stream
 function connect() {
+  if(remote){remote.connect(onState);return;}
   const es = new EventSource('/api/events');
   es.onmessage = (ev) => { const m = JSON.parse(ev.data); if (m.type === 'state') onState(m); else if (m.type === 'project_delta') onProjectDelta(m); else if (m.type === 'generating') { GEN = m.jobs || []; renderGen(); } };
   es.onerror = () => { setStatus('', 'Reconnecting…'); };
@@ -102,10 +107,10 @@ $('#projects').onchange = (e) => post({ action: 'open', id: e.target.value });
 
 function setStatus(cls, label) { const s = $('#status'); s.className = cls; s.querySelector('span').textContent = label; }
 function renderStatus() {
-  if (!P) return setStatus('', 'Waiting for Claude');
+  if (!P) return setStatus('', 'Ready');
   const ago = (Date.now() - lastCallAt) / 1000;
   const r = P.renders.at(-1);
-  $('#pause').textContent = P.paused ? 'Resume Claude' : 'Pause Claude';
+  $('#pause').textContent = P.paused ? 'Resume agent' : 'Pause agent';
   const bar = $('#renderBar');
   if (r && r.status === 'rendering') { bar.hidden = false; bar.querySelector('i').style.width = `${Math.round((r.progress || 0) * 100)}%`; bar.querySelector('span').textContent = `RENDERING ${Math.round((r.progress || 0) * 100)}%`; }
   else bar.hidden = true;
@@ -113,9 +118,9 @@ function renderStatus() {
   $('#pending').textContent = activeJobs.length ? `${activeJobs.length} prompts running · send another anytime` : 'Canvas changes run immediately. Review shows exact controls and values.';
   if (P.paused) return setStatus('hold', 'Paused by you');
   if (r && r.status === 'rendering') return setStatus('live', `Rendering ${Math.round((r.progress || 0) * 100)}%`);
-  if (P.status.state === 'waiting') return setStatus('hold', 'Claude is waiting for you');
-  if (ago < 6) return setStatus('live', 'Claude is editing');
-  if (ago < 180) return setStatus('warm', `Claude active · last action ${Math.round(ago)}s ago`);
+  if (P.status.state === 'waiting') return setStatus('hold', 'Waiting for you');
+  if (ago < 6) return setStatus('live', 'Agent is editing');
+  if (ago < 180) return setStatus('warm', `Agent active · last action ${Math.round(ago)}s ago`);
   setStatus(activeJobs.length?'busy':'', activeJobs.length?`${activeJobs.length} prompts running`:'Canvas ready');
 }
 setInterval(renderStatus, 1000);
@@ -124,6 +129,7 @@ setInterval(renderStatus, 1000);
 // Audio packs: sounds and soundtracks saved inside Frame. Click ▶ to hear one, + to add it to the project's bin.
 let packsBusy = 0, packsSig = '', previewAudio = null;
 async function loadPacks() {
+  if(remote)return;
   if (Date.now() - packsBusy < 1500) return; packsBusy = Date.now();
   let r; try { r = await (await fetch('/api/packs')).json(); } catch { return; }
   const sig = JSON.stringify(r.packs.map((p) => [p.id, p.updatedAt])); if (sig === packsSig) return; packsSig = sig;
@@ -181,7 +187,7 @@ function renderBin() {
   for (const a of assets) {
     const d = el('div', `asset${seenUi.has(a.id) ? '' : ' new'}`); seenUi.add(a.id);
     const th = el('div', 'th');
-    if (a.thumbs) { const mid = Math.floor(a.thumbs / 2); th.style.backgroundImage = `url(/thumbs/${P.id}/${a.id})`; th.style.backgroundSize = `${a.thumbs * 100}% 100%`; th.style.backgroundPosition = a.thumbs > 1 ? `${(mid / (a.thumbs - 1)) * 100}% 0` : 'center'; }
+    if (a.thumbs) { const mid = Math.floor(a.thumbs / 2); th.style.backgroundImage = `url(${urlFor(`/thumbs/${P.id}/${a.id}`)})`; th.style.backgroundSize = `${a.thumbs * 100}% 100%`; th.style.backgroundPosition = a.thumbs > 1 ? `${(mid / (a.thumbs - 1)) * 100}% 0` : 'center'; }
     else th.textContent = a.kind === 'audio' ? '♪' : '';
     const busy = a.busy || (a.cutting && `cutting out ${a.cutting}`) || (a.transcribing && 'transcribing');
     if (busy) th.append(el('div', 'busy', esc(busy)));
@@ -193,8 +199,9 @@ function renderBin() {
       b.onclick = (e) => { e.stopPropagation(); post({ action: 'cutout', asset: a.id }); };
       d.append(b);
     }
-    d.title = `${a.path}\n${a.width ? `${a.width}×${a.height} · ` : ''}${a.loudness ? `${a.loudness.lufs} LUFS` : ''}${decisionTip(a)}\nDouble-click to add at the end of the timeline`;
+    d.title = `${a.path||a.name}\n${a.width ? `${a.width}×${a.height} · ` : ''}${a.loudness ? `${a.loudness.lufs} LUFS` : ''}${decisionTip(a)}\nDouble-click to add at the end of the timeline`;
     d.ondblclick = () => post({ action: 'ops', ops: [{ op: 'add_clip', asset: a.id }] });
+    if(['video','image'].includes(a.kind)){const add=el('button','','Add overlay');add.title='Place this media above the picture at the playhead';add.onclick=e=>{e.stopPropagation();post({action:'ops',ops:[{op:'add_clip',asset:a.id,track:'V2',start:Math.round(Math.min(T,P.duration)*1000)/1000,...(a.kind==='video'?{out:Math.min(a.duration,3)}:{duration:3})}]});};d.append(add);}
     bin.append(d);
   }
 }
@@ -303,7 +310,13 @@ composer.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventD
 // ───────────────────────── timeline
 const expandedGraphicGroups = new Set();
 const laneH = (t) => (P?.clips.some(c => c.track === t && c.effect?.type === 'live_graphic') ? 40 : t[0] === 'V' ? 50 : t[0] === 'T' ? 26 : 38);
-const view = (c) => (drag && drag.id === c.id ? { ...c, ...drag.cur } : textDrag && textDrag.c.id === c.id ? textDrag.c : c); // a caption being dragged in the preview keeps its live position
+const view = c => {
+ if(drag){if(drag.id===c.id)return {...c,...drag.cur,...(['l','r'].includes(drag.mode)&&P.magnetic!==false&&(P.magneticTracks||['V1']).includes(c.track)?{start:c.start}:{})};
+  const raw=P.clips.find(x=>x.id===drag.id);
+  if(raw&&['l','r'].includes(drag.mode)&&P.magnetic!==false&&(P.magneticTracks||['V1']).includes(raw.track)&&c.start>=end(raw)-.002){const changed={...raw,...drag.cur};return {...c,start:Math.max(0,c.start+dur(changed)-dur(raw))};}
+ }
+ return textDrag&&textDrag.c.id===c.id?textDrag.c:c;
+}; // a caption being dragged in the preview keeps its live position
 function fitPps() { const w = $('#scroll').clientWidth - 30; return clamp(w / Math.max(P?.duration || 0, 8), 4, 400); }
 function renderTimeline() {
   if (autoFit) pps = fitPps();
@@ -390,7 +403,7 @@ function clipEl(raw, h) {
       for (let k = 0; k < n; k++) {
         const i = el('i'); const t = c.kind === 'image' ? 0 : c.in + ((k + 0.5) / n) * (c.out - c.in);
         const idx = a.thumbs > 1 ? clamp(Math.floor((t / a.duration) * a.thumbs), 0, a.thumbs - 1) : 0;
-        i.style.backgroundImage = `url(/thumbs/${P.id}/${a.id})`; i.style.backgroundSize = `${a.thumbs * 100}% 100%`; i.style.backgroundPosition = a.thumbs > 1 ? `${(idx / (a.thumbs - 1)) * 100}% 0` : 'center';
+        i.style.backgroundImage = `url(${urlFor(`/thumbs/${P.id}/${a.id}`)})`; i.style.backgroundSize = `${a.thumbs * 100}% 100%`; i.style.backgroundPosition = a.thumbs > 1 ? `${(idx / (a.thumbs - 1)) * 100}% 0` : 'center';
         if (c.kind === 'image') i.style.backgroundSize = 'cover';
         tiles.append(i);
       }
@@ -401,14 +414,14 @@ function clipEl(raw, h) {
     const fx = [c.key && 'KEY', c.grade && 'GRADE', c.speed !== 1 && `${c.speed}×`, c.muted && 'MUTE', (c.fadeIn || c.fadeOut) && 'FADE', c.scale && c.scale !== 1 && 'SCALE'].filter(Boolean);
     if (fx.length) d.append(el('span', 'fx', fx.join(' ')));
   }
-  d.append(el('div', 'h l'), el('div', 'h r'));
+  const left=el('div','h l'),right=el('div','h r');left.setAttribute('aria-label','Trim or extend start');right.setAttribute('aria-label','Trim or extend end');d.append(left,right);
   d.onmousedown = (e) => startDrag(e, raw);
   if (raw.kind === 'text') d.ondblclick = (e) => { e.stopPropagation(); select(raw.id); if (T < raw.start || T >= end(raw)) seek(raw.start + Math.min(0.2, dur(raw) / 2)); if (renderView) showRender(null); tick(); openTextEditor(raw.id); }; // draw now so the caption's box is known, and take the keyboard at once
   return d;
 }
 async function drawWave(cv, c, a) {
   const key = `${P.id}/${a.id}`;
-  envCache[key] ||= fetch(`/env/${key}`).then((r) => r.json()).catch(() => null);
+  envCache[key] ||= fetch(urlFor(`/env/${key}`)).then((r) => r.json()).catch(() => null);
   const env = await envCache[key]; if (!env) return;
   const g = cv.getContext('2d'); g.clearRect(0, 0, cv.width, cv.height);
   if (c.kind !== 'audio') { g.fillStyle = 'rgba(0,0,0,.7)'; g.fillRect(0, 0, cv.width, cv.height); }
@@ -455,7 +468,7 @@ function startDrag(e, raw) {
       const e2 = clamp(snap(end(raw) + dx), raw.start + 0.1, maxEnd);
       cur.out = raw.in + (e2 - raw.start) * raw.speed;
     }
-    drag = { id: raw.id, cur }; renderTimeline();
+    drag = { id: raw.id, cur, mode }; renderTimeline();
   };
   const up = () => {
     removeEventListener('mousemove', move); removeEventListener('mouseup', up);
@@ -531,14 +544,15 @@ function renderInspector() {
       <div class="kv"><span>Duration</span><span>${tc(P.duration)}</span></div><div class="kv"><span>Clips</span><span>${P.clips.length}</span></div>
       <div class="kv"><span>Timeline version</span><span>${P.version}</span></div>
       ${r ? `<h3>Saved export</h3><div class="kv"><span>Size</span><span>${r.width}×${r.height}</span></div><div class="kv"><span>Length</span><span>${tc(r.duration)}</span></div>${r.loudness ? `<div class="kv"><span>Loudness</span><span>${r.loudness.lufs} LUFS</span></div>` : ''}<div class="acts"><button id="playLast" class="solid">▶ Play</button><button id="revealLast">Show file</button><button id="approveLast" title="Copy this render to ~/Movies/Frame/Approved (never overwrites)">Approve &amp; save</button></div>` : ''}
-      <div class="sec" style="padding-top:16px;text-transform:none;letter-spacing:0;line-height:1.5">Select a clip to see and change exactly what Claude set on it.</div>`;
+      <div class="sec" style="padding-top:16px;text-transform:none;letter-spacing:0;line-height:1.5">Select a clip to change its controls.</div>`;
     if (r) { $('#playLast').onclick = () => showRender(r.id); $('#revealLast').onclick = () => post({ action: 'reveal', id: r.id }); $('#approveLast').onclick = () => post({ action: 'approve', id: r.id }).then((x) => x.file && toast(`Saved: ${x.file}`)); }
     return;
   }
   const a = P.assets[c.asset];
   box.innerHTML = `<h3>${c.kind} clip <span>${c.id}</span></h3>`;
-  const row = (label, input) => { const r = el('div', 'row'); r.append(el('label', '', label), input); box.append(r); return input; };
+  const row = (label, input) => { const r = el('div', 'row'); input.setAttribute('aria-label',label); r.append(el('label', '', label), input); box.append(r); return input; };
   const send = (props) => post({ action: 'ops', ops: [{ op: 'update_clip', id: c.id, ...props }] });
+  const layer=el('select');const layers=c.kind==='text'?['T1','T2','T3']:c.kind==='audio'?['A1','A2','A3']:['V1','V2','V3','V4','V5','V6'];layer.innerHTML=layers.map(t=>`<option ${t===c.track?'selected':''}>${t}</option>`).join('');layer.onchange=()=>send({track:layer.value});row('Layer',layer);
   const numIn = (v, step, on) => { const i = el('input'); i.type = 'number'; i.step = step; i.value = v ?? ''; i.onchange = () => { if (i.value !== '') on(Number(i.value)); i.blur(); }; return i; };
   if (c.kind === 'effect') {
     const fx = EFFECTS[c.effect.type];
@@ -582,7 +596,7 @@ function renderInspector() {
     for (const f of FIELDS.filter((x) => ['opacity', 'fadeIn', 'fadeOut'].includes(x.key))) row(f.label, numIn(c[f.key] ?? (f.key === 'opacity' ? 1 : 0), f.step, (v) => send({ [f.key]: v })));
   } else if (c.kind === 'text') {
     box.append(el('div', 'sec', 'Text — Enter saves · ⇧Enter new line · Esc cancels · double-click the caption to edit in place'));
-    const ta = el('textarea'); ta.rows = 3; ta.value = c.text.content; ta.id = 'textField';
+    const ta = el('textarea'); ta.rows = 3; ta.value = c.text.content; ta.id = 'textField'; ta.setAttribute('aria-label','Caption text');
     let cancelled = false; const commit = () => { if (!cancelled && ta.value !== c.text.content && ta.value.trim()) send({ text: ta.value }); cancelled = false; };
     ta.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); ta.blur(); } else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancelled = true; ta.value = c.text.content; ta.blur(); } };
     ta.onblur = commit; const r = el('div', 'row'); r.append(ta); box.append(r);
@@ -669,8 +683,8 @@ function togglePlay() {
 function fadeK(c, t) { const lt = t - c.start, d = dur(c); let k = 1; if (c.fadeIn && lt < c.fadeIn) k *= Math.max(0, lt / c.fadeIn); if (c.fadeOut && lt > d - c.fadeOut) k *= Math.max(0, (d - lt) / c.fadeOut); return k; }
 function mediaFor(c, idx) {
   const key = `${c.track}:${idx % 2}`; let s = slots.get(key);
-  if (!s) { s = { el: document.createElement(c.kind === 'audio' ? 'audio' : 'video') }; s.el.preload = 'auto'; s.el.playsInline = true; slots.set(key, s); }
-  const src = `/media/${P.id}/${c.asset}`;
+  if (!s) { s = { el: document.createElement(c.kind === 'audio' ? 'audio' : 'video') }; s.el.crossOrigin='anonymous'; s.el.preload = 'auto'; s.el.playsInline = true; slots.set(key, s); }
+  const src = urlFor(`/media/${P.id}/${c.asset}`);
   if (s.src !== src) { s.src = src; s.el.src = src; }
   s.used = true; return s.el;
 }
@@ -796,15 +810,15 @@ const fxCv = { base: document.createElement('canvas'), matte: document.createEle
 let fxApprox = false, matteShown = null;
 const makeCanvas = (w, h) => { const e = document.createElement('canvas'); e.width = w; e.height = h; return e; };
 function matteEl(a) {
-  const src = `/matte/${P.id}/${a.id}?v=${a.cutout.version}`;
+  const src = urlFor(`/matte/${P.id}/${a.id}?v=${a.cutout.version}`);
   let m = mattes.get(a.id);
-  if (!m) { m = document.createElement('video'); m.muted = true; m.preload = 'auto'; m.playsInline = true; mattes.set(a.id, m); }
+  if (!m) { m = document.createElement('video'); m.crossOrigin='anonymous'; m.muted = true; m.preload = 'auto'; m.playsInline = true; mattes.set(a.id, m); }
   if (m.dataset.src !== src) { m.dataset.src = src; m.src = src; }
   m.used = true; return m;
 }
 function trackFor(a) {
   const k = `${P.id}/${a.id}/${a.cutout.version}`;
-  if (!trackData.has(k)) { trackData.set(k, null); fetch(`/track/${P.id}/${a.id}?v=${a.cutout.version}`).then((r) => r.json()).then((j) => trackData.set(k, j)).catch(() => {}); }
+  if (!trackData.has(k)) { trackData.set(k, null); fetch(urlFor(`/track/${P.id}/${a.id}?v=${a.cutout.version}`)).then((r) => r.json()).then((j) => trackData.set(k, j)).catch(() => {}); }
   return trackData.get(k);
 }
 function syncMatte(m, want, rate) {
@@ -846,7 +860,7 @@ function drawEffectClip(c) {
     if (!pa) note = `${fx.label} needs a plate: a shot of the empty set from the same angle`;
     else {
       let src = images.get(`plate:${pa.id}`), sw = pa.width, sh = pa.height;
-      if (!src) { if (pa.kind === 'image') { src = new Image(); src.src = `/media/${P.id}/${pa.id}`; } else { src = document.createElement('video'); src.muted = true; src.preload = 'auto'; src.src = `/media/${P.id}/${pa.id}`; src.addEventListener('loadedmetadata', () => { src.currentTime = (src.duration || 0) / 2; }, { once: true }); } images.set(`plate:${pa.id}`, src); }
+      if (!src) { if (pa.kind === 'image') { src = new Image(); src.crossOrigin='anonymous'; src.src = urlFor(`/media/${P.id}/${pa.id}`); } else { src = document.createElement('video'); src.crossOrigin='anonymous'; src.muted = true; src.preload = 'auto'; src.src = urlFor(`/media/${P.id}/${pa.id}`); src.addEventListener('loadedmetadata', () => { src.currentTime = (src.duration || 0) / 2; }, { once: true }); } images.set(`plate:${pa.id}`, src); }
       const ready = pa.kind === 'image' ? src.complete && src.naturalWidth : src.readyState >= 2;
       if (ready) { const pg = fxCv.plate.getContext('2d'); pg.globalAlpha = 1; pg.fillStyle = '#000'; pg.fillRect(0, 0, W, H); drawVisual(src, sw, sh, { ...u.clip, opacity: 1, fadeIn: 0, fadeOut: 0 }, T, pg, W, H, { key: false }); plate = fxCv.plate; }
     }
@@ -874,7 +888,7 @@ function tick() {
       const active = T >= c.start && T < end(c) - 0.0005, soon = !active && c.start > T && c.start - T < 3;
       if (c.kind === 'text') { if (active) { ctx.globalAlpha = clamp((c.opacity ?? 1) * fadeK(c, T), 0, 1); const hit = drawText(ctx, c, cv.width, cv.height); ctx.globalAlpha = 1; textHits.push({ id: c.id, ...hit }); if (c.id === sel) drawSelection(hit, c.id); } return; }
       if (c.kind === 'effect') { if (active) drawEffectClip(c); return; }
-      if (c.kind === 'image') { if (!active) return; let im = images.get(c.asset); if (!im) { im = new Image(); im.src = `/media/${P.id}/${c.asset}`; images.set(c.asset, im); } if (im.complete && im.naturalWidth) { drawVisual(im, im.naturalWidth, im.naturalHeight, c, T); under[c.track] = { src: im, sw: im.naturalWidth, sh: im.naturalHeight, clip: c }; } return; }
+      if (c.kind === 'image') { if (!active) return; let im = images.get(c.asset); if (!im) { im = new Image(); im.crossOrigin='anonymous'; im.src = urlFor(`/media/${P.id}/${c.asset}`); images.set(c.asset, im); } if (im.complete && im.naturalWidth) { drawVisual(im, im.naturalWidth, im.naturalHeight, c, T); under[c.track] = { src: im, sw: im.naturalWidth, sh: im.naturalHeight, clip: c }; } return; }
       if (!active && !soon) return;
       const m = mediaFor(c, i); syncMedia(m, c, T, active);
       if (active && c.kind === 'video') { if (m.readyState >= 2 && !m.seeking) { const a = P.assets[c.asset]; drawVisual(m, a.width, a.height, c, T); under[c.track] = { src: m, sw: a.width, sh: a.height, clip: c }; } else stalled = true; }
@@ -891,7 +905,7 @@ function tick() {
 const lastGood = document.createElement('canvas');
 function showRender(id) {
   const v = $('#renderPlayer'); renderView = id;
-  if (id) { playing = false; $('#play').textContent = '▶'; for (const s of slots.values()) s.el.pause(); v.src = `/render/${P.id}/${id}?v=${Date.now()}`; v.hidden = false; cv.style.visibility = 'hidden'; sizeViewer(); v.play().catch(() => {}); }
+  if (id) { playing = false; $('#play').textContent = '▶'; for (const s of slots.values()) s.el.pause(); v.src = urlFor(`/render/${P.id}/${id}?v=${Date.now()}`); v.hidden = false; cv.style.visibility = 'hidden'; sizeViewer(); v.play().catch(() => {}); }
   else { v.pause(); v.hidden = true; cv.style.visibility = ''; }
   $('#backToTimeline').hidden = !id; $('#viewMode').textContent = id ? `Rendered file · ${id}` : 'Live preview';
 }
@@ -911,6 +925,8 @@ setInterval(() => {
 // With no window open, the service draws the same file in headless Chrome instead (src/text.js).
 const rasterBusy = new Set();
 async function rasterizeTexts() {
+  if(remote)return;
+  if(remote)return;
   for (const c of P.clips) {
     if (c.kind !== 'text') continue;
     const hash = textKey(c, P.width, P.height);
@@ -1065,7 +1081,7 @@ canvasTools.addEventListener('focusout',()=>queueMicrotask(()=>{renderCanvasTool
 const promptClientId=crypto.randomUUID(),promptInProgress=new Set();
 const isAutomationCheck = new URLSearchParams(location.search).has('automation_check');let canvasExecution=Promise.resolve();
 const livePrompts=el('div','livePrompts');livePrompts.id='livePrompts';$('#feed').before(livePrompts);
-composer.placeholder='Describe a canvas change… Send another prompt while this one runs.';
+composer.placeholder=remote?'Ask ChatGPT, or /cut_deadspace':'Describe a canvas change, or /cut_deadspace';
 function promptCursor(job,target){
  let r=roleCursors.get(job.cursor);if(!r){const cur=$('#cursor').cloneNode(true);cur.removeAttribute('id');cur.classList.add('editCursor','promptCursor');document.body.append(cur);r={cur,timer:null};roleCursors.set(job.cursor,r);}
  const box=target.getBoundingClientRect();r.cur.querySelector('span').textContent=`${job.cursor} · ${job.phase}`;r.cur.style.opacity=1;r.cur.style.transform=`translate3d(${clamp(box.left+Math.min(box.width/2,30),0,Math.max(0,innerWidth-185))}px,${clamp(box.top+Math.min(box.height/2,18),0,innerHeight-30)}px,0)`;clearTimeout(r.timer);r.timer=setTimeout(()=>r.cur.style.opacity=0,8000);
@@ -1144,3 +1160,5 @@ async function executeCanvasPrompt(job){
  setTimeout(()=>input.classList.remove('promptControl'),250);
 }
 document.addEventListener('visibilitychange',()=>processPromptJobs(P?.promptJobs||[]));
+
+mountWorkflows({post, getProject:()=>P, getSelected:()=>sel, toast});

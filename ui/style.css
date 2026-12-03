@@ -191,3 +191,7 @@ aside { background: var(--p); display: flex; flex-direction: column; min-height:
 .genSheet .gbar { height: 4px; background: var(--line); margin: 6px 0 12px; } .genSheet .gbar i { display: block; height: 100%; width: 0; background: #fff; transition: width .3s linear; }
 .genSheet .gnote { margin-top: 8px; font: 11px var(--mono); }
 #closeGen { float: right; }
+
+#workflowControls{display:flex;gap:5px;align-items:center;margin-right:8px}#workflowControls select{background:var(--p);border:1px solid var(--line2);max-width:170px;padding:4px}.workflowDialog{background:var(--p);color:var(--fg);border:1px solid var(--line2);width:min(440px,90vw);padding:20px}.workflowDialog::backdrop{background:#000b}.workflowDialog h2{font-size:16px}.workflowDialog label{display:block;margin:12px 0}.workflowDialog input,.workflowDialog textarea{display:block;background:#000;color:#fff;border:1px solid var(--line2);padding:8px;width:100%;margin-top:5px}.workflowDialog p{color:var(--dim)}
+
+.workflowDialog input[type=checkbox]{display:inline;width:auto;margin-right:8px}.workflowDialog select{background:#000;border:1px solid var(--line2);padding:5px;margin-left:8px}

@@ -1,0 +1,15 @@
+{
+  "name": "cut_deadspace",
+  "description": "Assemble imported footage, then tighten measured pauses while preserving speech.",
+  "version": 1,
+  "instructions": "Use at the start of an edit. Import the desired footage first. Assemble it on V1 only if V1 is empty, then cut measured pauses. Review the result; undo restores the sequence.",
+  "steps": [
+    {
+      "type": "assemble"
+    },
+    {
+      "type": "cut_deadspace",
+      "style": "tight"
+    }
+  ]
+}

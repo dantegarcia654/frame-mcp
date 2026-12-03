@@ -451,6 +451,10 @@ export function applyOp(p, a, ctx = {}) {
           const si = s.start <= c.in + 0.05 ? c.in : s.start + before, so = s.end >= c.out - 0.05 ? c.out : s.end - after;
           const a0 = Math.max(si, c.in), b0 = Math.min(so, c.out);
           if (b0 - a0 < 0.1) continue;
+          // Soft words may sit below the waveform threshold. Never remove a measured pause
+          // that overlaps a timed word; a transcript alone is never used to propose a cut.
+          const words=p.assets[c.asset]?.transcript?.words||[];
+          if(words.some(w=>Number.isFinite(w.start)&&Number.isFinite(w.end)&&w.end+.04>a0&&w.start-.04<b0))continue;
           ranges.push([c.start + (a0 - c.in) / c.speed, c.start + (b0 - c.in) / c.speed]);
         }
       }

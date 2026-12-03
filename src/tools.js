@@ -253,3 +253,5 @@ The swarm knows what a shot shows, not which moment is best: always do the Direc
     } },
   },
 ];
+
+TOOLS.push({name:'frame_workflow',description:'List, save, or run a personal, versioned editing skill. /cut_deadspace assembles imported footage and cuts measured pauses. Saved skills persist across chats and restarts; use expected_version when saving an update.',inputSchema:{type:'object',properties:{action:{type:'string',enum:['list','save','run']},project_id:{type:'string'},name:{type:'string'},workflow:{type:'object'},expected_version:{type:'integer'},expected_rev:{type:'string'},selected:{type:'string'}},required:['action']}});

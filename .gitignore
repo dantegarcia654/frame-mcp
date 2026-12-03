@@ -3,3 +3,5 @@ node_modules
 *.tgz
 demo/*-raw.mp4
 demo/*.marks.json
+
+.playwright-cli/

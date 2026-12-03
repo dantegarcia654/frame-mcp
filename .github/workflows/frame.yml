@@ -1,0 +1,17 @@
+name: FRAME checks
+on:
+  pull_request:
+  push:
+    branches: [main, 'feat/**']
+jobs:
+  editor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: node --test test/project-events.test.js test/remote-auth.test.js test/remote-studio.test.js test/workflows.test.js
+      - run: node test/smoke.js

@@ -44,7 +44,7 @@ node bin/frame.js call frame_render '{"quality":"draft"}'
 - **Claude Code:** `node bin/frame.js install`
 - **Codex CLI:** `codex mcp add frame -- node /absolute/path/to/frame-mcp/bin/frame.js mcp`
 - **Any stdio MCP client:** command `node`, args `["/absolute/path/to/frame-mcp/bin/frame.js", "mcp"]`
-- **ChatGPT in the browser:** not directly. ChatGPT web only reaches MCP servers over the network, and Frame speaks stdio and binds to localhost. It would need an HTTP MCP endpoint in front of it. That is not built; see the roadmap. Until then, use Codex, or drive it with `frame call`.
+- **ChatGPT in the browser:** `node bin/frame.js remote --tunnel cloudflare` serves OAuth-protected MCP and the shared studio. See `docs/REMOTE-STUDIO.md` and `docs/REMOTE-RELEASES.md`. Keep development roots separate from production; release only checked, committed source.
 
 ## Change it
 
@@ -62,3 +62,7 @@ node bin/frame.js call frame_render '{"quality":"draft"}'
 - **Source files are read-only.** Frame never writes to a user's media.
 - **Local only.** The service binds to 127.0.0.1 and rejects requests whose Host or Origin is not its own.
 - **Black and white.** The UI uses no colour of its own. The video is the only colour on screen.
+
+## ChatGPT studio and personal workflows
+
+The embedded editor is bundled from the local UI; fix shared controls in `ui/app.js`, not a second copy. Keep UI transport in `ui/remote-bridge.js`. Saved workflows are private JSON/instruction packages outside Git; validate steps and retain versions. Read `docs/REMOTE-RELEASES.md` before promotion. Run the remote/workflow tests as well as the smoke suite; verify the actual ChatGPT display and controls. A tool saying it opened the app is not display evidence.
