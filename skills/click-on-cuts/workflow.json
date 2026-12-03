@@ -1,0 +1,7 @@
+{
+  "name": "click_on_cuts",
+  "description": "Place a mouse click at each main-footage cut, without duplicating previously generated clicks.",
+  "version": 1,
+  "instructions": "Run only when requested as a sound-design pass. Place the replaceable mouse click at contiguous V1 video/image boundaries, excluding the start, end, gaps, captions and overlays. Keep existing music and hand-placed sounds. Re-running synchronizes this skill's own clicks to the current cut. The generated audio clips remain editable and placements can be undone together. Do not apply automatically to every video.",
+  "steps": [{"type": "click_on_cuts", "sound": "mouse_click", "volume": 0.5}]
+}

@@ -73,6 +73,8 @@ try {
   // The test clip ends in silence; cutting it must not leave a few frames of dead air behind as their own clip.
   const v1 = [...(r.text.split('\nV1:\n')[1] || '').split(/\n\S/)[0].matchAll(/· ([\d.]+)–([\d.]+)s ·/g)].map((m) => m[2] - m[1]);
   ok('remove_silences leaves no scraps of dead air', v1.length > 0 && Math.min(...v1) >= 0.1, `${v1.length} clips on V1, shortest ${Math.min(...v1).toFixed(2)}s`);
+  const skills=await call('frame_workflow',{action:'list'});
+  ok('optional click-on-cuts skill is discoverable', !skills.isError && JSON.parse(skills.text).workflows.some(w=>w.name==='click_on_cuts'));
   r = await call('frame_view', { t: 1 });
   ok('frame_view returns an image', r.content.some((c) => c.type === 'image' && c.data.length > 2000));
   await fetch(`${base}/api/ui`, { method: 'POST', body: JSON.stringify({ action: 'message', text: 'make it shorter' }) });

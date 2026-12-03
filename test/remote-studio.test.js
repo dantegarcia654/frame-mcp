@@ -242,6 +242,29 @@ test('shared editor: magnetic manual edits, captions, effects, stale-write prote
   const ui=(await mcp('resources/read',{uri:'ui://frame/studio/v3.html'})).body.result;
   assert.match(ui.contents[0].text,/function startDrag/,'the MCP app uses the actual local editor');
   assert.match(ui.contents[0].text,/Save sequence as skill/);
+  assert.match(ui.contents[0].text, /name=\"clicks\"> Mouse clicks at cuts/, 'sound pass remains opt-in in the shared studio');
+});
+
+test('optional click skill imports durable audio, is idempotent, exports on-cut sound and undoes together',async()=>{
+ const id=(await okTool('frame_create_project',{name:'Isolated sound pass',aspect:'16:9'})).structuredContent.project_id;
+ const footage=(await okTool('frame_list_footage')).structuredContent.footage;
+ const imported=await okTool('frame_import_footage',{project_id:id,footage_ids:[footage[0].footage_id]});const asset=imported.structuredContent.imported[0].asset_id;
+ let state;for(let i=0;i<2;i++)state=await okTool('frame_add_clip',{project_id:id,asset_id:asset,source_out:1,volume:0});
+ const before=state._meta.studio.rev;
+ const stale=await tool('frame_run_workflow',{project_id:id,name:'click_on_cuts',expected_rev:'stale'});assert.equal(stale.isError,true);
+ state=await okTool('frame_project_state',{project_id:id});assert.equal(state._meta.studio.rev,before,'stale call imports nothing');
+ state=await okTool('frame_run_workflow',{project_id:id,name:'click_on_cuts',expected_rev:before});
+ let clicks=state._meta.editor.clips.filter(c=>c.kind==='audio');assert.equal(clicks.length,1);assert.equal(clicks[0].start,1);assert.equal(clicks[0].out,.08);
+ const clickId=clicks[0].id,rev=state._meta.studio.rev;
+ state=await okTool('frame_run_workflow',{project_id:id,name:'click_on_cuts',expected_rev:rev});assert.equal(state._meta.studio.rev,rev);assert.equal(state._meta.editor.clips.find(c=>c.kind==='audio').id,clickId);
+ const start=await okTool('frame_render_start',{project_id:id,quality:'draft'});let job;
+ for(let n=0;n<120;n++){job=(await okTool('frame_render_status',{job_id:start.structuredContent.job_id})).structuredContent;if(!['queued','working'].includes(job.status))break;await new Promise(r=>setTimeout(r,500));}
+ assert.equal(job.status,'completed',JSON.stringify(job));const file=path.join(tmp,'click-pass.mp4');fs.writeFileSync(file,Buffer.from(await(await fetch(job.download_url)).arrayBuffer()));
+ const pcm=spawnSync('ffmpeg',['-v','error','-i',file,'-vn','-ac','1','-ar','48000','-f','f32le','pipe:1']).stdout;
+ const samples=new Float32Array(pcm.buffer.slice(pcm.byteOffset,pcm.byteOffset+pcm.byteLength));
+ const peak=(from,to)=>samples.slice(Math.round(from*48000),Math.round(to*48000)).reduce((m,v)=>Math.max(m,Math.abs(v)),0);
+ assert.ok(peak(.2,.8)<.001,'no opening click or footage audio');assert.ok(peak(.99,1.09)>.01,'export contains the click at the cut');assert.ok(peak(1.3,1.8)<.001,'no trailing sound');
+ await okTool('frame_undo',{project_id:id});state=await okTool('frame_project_state',{project_id:id});assert.equal(state._meta.editor.clips.filter(c=>c.kind==='audio').length,0,'no-op rerun does not consume undo');
 });
 
 test('refresh tokens rotate; a reused refresh token revokes the grant', async () => {

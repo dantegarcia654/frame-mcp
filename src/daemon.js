@@ -612,12 +612,32 @@ const handlers = {
     if(a.action!=='run')throw new Error('Workflow action must be list, save or run.');
     const p=current(a.project_id),w=workflowStore.read(a.name),expected=a.expected_rev||timelineRevision(p);
     if(p.paused)throw new Error('FRAME is paused. Resume before running a skill.');
-    await awaitPrep(p,Object.keys(p.assets),['transcript']);
+    if(expected!==timelineRevision(p))throw new Error('The timeline changed. Refresh and retry your edit.');
+    if(w.steps.some(s=>s.type==='cut_deadspace'))await awaitPrep(p,Object.keys(p.assets),['transcript']);
     if(w.steps.some(s=>s.type==='cut_deadspace')){const targets=p.clips.some(c=>c.track==='V1')?p.clips.filter(c=>c.track==='V1').map(c=>p.assets[c.asset]):Object.values(p.assets).filter(a=>a.kind==='video');if(!targets.length||targets.some(a=>!a?.hasAudio||!loadEnv(p)(a.id)))throw new Error('Measured audio is required for every footage section. Import speech footage before /cut_deadspace.');}
     if(p.paused)throw new Error('FRAME was paused while the skill was preparing.');
-    const ops=workflowOps(w,p,{selected:a.selected});
-    if(!ops.length)return [text(JSON.stringify({workflow:w.name,version:w.version,changed:false}))];
-    const result=await handlers.frame_edit({project_id:p.id,ops,fast:true,atomic:true,expected_rev:expected,agent:a.agent||'Editing skill',summary:`/${w.name} · v${w.version}`});
+    if(expected!==timelineRevision(p))throw new Error('The timeline changed. Refresh and retry your edit.');
+    // Sound files live outside releases. Importing changes the asset revision; guard
+    // concurrent picture edits separately, then use the freshly prepared revision.
+    const layout=()=>JSON.stringify([p.width,p.height,p.fps,p.clips]),beforeLayout=layout(),sounds={};
+    for(const step of w.steps.filter(s=>s.type==='click_on_cuts')){
+      const key=JSON.stringify(step.sound||'mouse_click');if(sounds[key])continue;
+      const ref=step.sound&&step.sound!=='mouse_click'?step.sound:{pack:'frame-built-in-sounds',item:'mouse-click'};
+      let pk=packs.getPack(ref.pack);
+      if((!pk||!pk.items.some(i=>i.id===ref.item))&&(!step.sound||step.sound==='mouse_click')){
+        pk=(await packs.savePack({name:'FRAME built-in sounds',description:'Original synthesized FRAME sounds',items:[{path:fileURLToPath(new URL('../skills/click-on-cuts/assets/mouse-click.wav',import.meta.url)),name:'mouse-click',kind:'sfx',desc:'Original synthesized generic mouse click',source:'FRAME built-in synthesis'}]})).pack;
+      }
+      if(!pk)throw new Error('No saved audio pack '+ref.pack);
+      const file=packs.packFile(pk,ref.item),info=await media.probe(file);
+      if(info.kind!=='audio'||!(info.duration>=.03&&info.duration<=2))throw new Error('Choose a short audio click (0.03–2 seconds).');
+      const asset=await importOne(p,file,{why:'Reusable click-on-cuts sound'});asset.pack=ref;sounds[key]=asset.id;
+    }
+    if(beforeLayout!==layout())throw new Error('The timeline changed while preparing the sound. Refresh and retry.');
+    if(p.paused)throw new Error('FRAME was paused while the skill was preparing.');
+    const preparedRev=timelineRevision(p),ops=workflowOps(w,p,{selected:a.selected,sounds});
+    const draft=structuredClone(p);for(const op of ops)applyOp(draft,op,{loadEnv:loadEnv(p)});
+    if(timelineRevision(draft)===preparedRev)return [text(JSON.stringify({workflow:w.name,version:w.version,changed:false}))];
+    const result=await handlers.frame_edit({project_id:p.id,ops,fast:true,atomic:true,expected_rev:preparedRev,agent:a.agent||'Editing skill',summary:`/${w.name} · v${w.version}`});
     const failed=result.find(c=>c.type==='text'&&/✗/.test(c.text));if(failed)throw new Error(failed.text);
     p.workflowRuns=[...(p.workflowRuns||[]),{name:w.name,version:w.version,at:new Date().toISOString()}].slice(-100);save(p);
     return [text(JSON.stringify({workflow:w.name,version:w.version,changed:timelineRevision(p)!==expected,duration:projectDuration(p)}))];
