@@ -50,8 +50,22 @@ const call = async (name, args = {}) => { const r = await (await fetch(`${base}/
 try {
   let r = await call('frame_start', { name: 'smoke', aspect: '16:9' });
   ok('frame_start', /Frame is live/.test(r.text));
+  const eventProjectId = r.text.match(/\((p_[a-z0-9]+)\)/)?.[1];
+  if (!eventProjectId) throw new Error('Could not find project ID for event checks');
+  const events = async (cursor) => {
+    const result = await call('frame_events', { project_id: eventProjectId, ...(cursor === undefined ? {} : { cursor }) });
+    if (result.isError) throw new Error(result.text);
+    return JSON.parse(result.text);
+  };
+  const initialEvents = await events();
+  ok('new project has an empty event history', initialEvents.events.length === 0);
   r = await call('frame_import', { paths: [clip] });
   ok('frame_import measures silences', /silences/.test(r.text) && /a1 · video/.test(r.text), r.text.split('\n')[2]?.trim());
+  const importedEvents = await events(initialEvents.next_cursor);
+  ok('import persists one asset event', importedEvents.events.length === 1 && importedEvents.events[0].type === 'asset.imported' && importedEvents.events[0].data.asset_id === 'a1');
+  const replay = await events(initialEvents.next_cursor);
+  ok('event replay has stable IDs', replay.events[0]?.id === importedEvents.events[0]?.id);
+  const eventCursor = importedEvents.next_cursor;
   ok('import labels the clip on the decision sheet, as a guess', /Decision sheet — gemini-decision-1 guesses, NOT measurements/.test(r.text) && /a1 clip\.mp4: talking_head 90% · hook 1\.5\/2/.test(r.text), r.text.match(/a1 clip\.mp4: .*/)?.[0]);
   r = await call('frame_edit', { ops: [{ op: 'add_clip', asset: 'a1' }, { op: 'remove_silences', min_silence: 0.4 }, { op: 'add_clip', asset: 'a1', track: 'V2', start: 0.5, in: 1, out: 2, scale: 0.3, x: 0.3, y: -0.3, grade: { saturation: 0 }, fadeIn: 0.2 }, { op: 'update_clip', id: 'missing' }] });
   ok('frame_edit applies ops and reports bad ones', /1\. ✓/.test(r.text) && /2\. ✓ Cut \d+ pauses/.test(r.text) && /4\. ✗/.test(r.text));
@@ -61,6 +75,7 @@ try {
   r = await call('frame_view', { t: 1 });
   ok('frame_view returns an image', r.content.some((c) => c.type === 'image' && c.data.length > 2000));
   await fetch(`${base}/api/ui`, { method: 'POST', body: JSON.stringify({ action: 'message', text: 'make it shorter' }) });
+  await events(eventCursor);
   r = await call('frame_state');
   ok('user message reaches Claude', /make it shorter/.test(r.text));
   await fetch(`${base}/api/ui`, { method: 'POST', body: JSON.stringify({ action: 'pause' }) });
@@ -70,6 +85,11 @@ try {
   r = await call('frame_render', { quality: 'draft', output_dir: path.join(tmp, 'out') });
   const file = r.text.match(/Rendered: (.+)/)?.[1];
   ok('frame_render writes a playable MP4', !!file && fs.existsSync(file) && fs.statSync(file).size > 5000, r.text.split('\n')[1]);
+  const renderedEvents = await events(eventCursor);
+  ok('render persists a completion event without exposing local paths', renderedEvents.events.length === 1 && renderedEvents.events[0].type === 'render.completed' && renderedEvents.events[0].data.bytes === fs.statSync(file).size && !JSON.stringify(renderedEvents).includes(file));
+  await call('frame_import', { paths: [clip], prepare: false, decide: false });
+  await call('frame_import', { paths: [path.join(tmp, 'missing.mp4')], prepare: false, decide: false });
+  ok('duplicate and failed imports emit no new events', (await events(renderedEvents.next_cursor)).events.length === 0);
   r = await call('frame_history', { action: 'undo' });
   ok('undo', /Done/.test(r.text));
   const blocked = await fetch(`${base}/api/ui`, { method: 'POST', headers: { Origin: 'https://example.com' }, body: '{}' });

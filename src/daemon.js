@@ -16,6 +16,7 @@ import { makeCutout, cutoutEngine } from './cutout.js';
 import { ensureEffects, handleJobRequest, effectProblem, sourceClips, liveStack } from './effects.js';
 import { EFFECTS, describeEffects } from '../ui/effects.js';
 import { TOOLS, INSTRUCTIONS } from './tools.js';
+import { appendProjectEvent, readProjectEvents } from './project-events.js';
 import { TEMPLATES, DIRECTOR_RULES, SWARM, resolveTemplate, cast, windowsFor, bestWindow, windowClip, filmstrip } from './swarm.js';
 import { decisionsConfig, PACKS, MODEL, THRESHOLD, MAX_SECONDS, makeDecisionProxy, proxyCommand, ask, normaliseQuestions, answerText, sheetLine, sheetSummary, ranked } from './decide.js';
 import { drawTextsHeadless } from './text.js';
@@ -104,7 +105,7 @@ async function drawEffects(p, { window: win, times, view } = {}) {
 function publicProject(p) {
   const assets = {};
   for (const a of Object.values(p.assets)) assets[a.id] = { ...a, transcript: a.transcript ? { engine: a.transcript.engine, words: a.transcript.words.length } : undefined };
-  return { ...p, assets, inbox: undefined, pending: (p.inbox || []).length, duration: projectDuration(p) };
+  return { ...p, assets, inbox: undefined, projectEvents: undefined, pending: (p.inbox || []).length, duration: projectDuration(p) };
 }
 function emit(p, extra) {
   if (p) { p.version++; save(p); }
@@ -252,6 +253,7 @@ async function importOne(p, file, opts) {
     const playable = ['h264', 'hevc', 'vp9', 'av1'].includes(a.vcodec) && !/\.(mkv|avi|mts|mxf)$/i.test(file);
     if (a.needsProxy && playable) setImmediate(() => ensureProxies(p));
     else if (a.needsProxy) { a.busy = 'making preview proxy'; emit(p); await media.makeProxy(file, cacheFile(p, `${a.id}.proxy.mp4`)); a.proxy = true; }
+    appendProjectEvent(p, 'asset.imported', { asset_id: a.id, kind: a.kind });
   } finally { delete a.busy; emit(p); }
   return a;
 }
@@ -985,6 +987,7 @@ const handlers = {
       Object.assign(r, { status: 'done', progress: 1, endedAt: Date.now(), duration: info.duration, width: info.width, height: info.height, bytes: fs.statSync(file).size, loudness: loud });
       p.status = { state: 'done', label: 'Render complete' };
       feed(p, { kind: 'render', text: `Render complete · ${info.width}×${info.height} · ${info.duration}s · ${(r.bytes / 1e6).toFixed(1)} MB${loud ? ` · ${loud.lufs} LUFS` : ''} · took ${round((r.endedAt - r.startedAt) / 1000, 1)}s`, renderId: r.id, done: true });
+      appendProjectEvent(p, 'render.completed', { render_id: r.id, quality, duration: r.duration, bytes: r.bytes });
       emit(p, { rendered: r.id });
       return [text(`Rendered: ${file}\nMeasured: ${info.width}×${info.height}, ${info.duration}s, ${(r.bytes / 1e6).toFixed(1)} MB${loud ? `, ${loud.lufs} LUFS integrated, true peak ${loud.true_peak_db} dBFS` : ''}.${fx.count ? `\nDrew ${fx.count} new effect frame(s) with ui/effects.js in headless Chrome.` : ''}${[...g.warnings, ...cutoffLines(speechCutoffs(p, loadEnv(p)), tc), ...deadAirLines(deadAir(p, loadEnv(p)), tc), ...(missing.length ? [`${missing.length} text clip(s) left out of this render on request (allow_missing_text): ${reason}`] : []), ...fx.problems].map((w) => '\n⚠ ' + w).join('')}\nThe user can play it in the Frame window. Use frame_view to check frames yourself.`)];
     } catch (e) {
@@ -998,6 +1001,19 @@ const handlers = {
 const MUTATING = new Set(['frame_pack', 'frame_import', 'frame_edit', 'frame_cut_silence', 'frame_render', 'frame_step', 'frame_transcribe', 'frame_camera_move', 'frame_cutout']);
 let chain = Promise.resolve();
 async function callTool(name, args) {
+  // Read only committed project data, without switching projects, draining the
+  // user's inbox, or waiting behind an active editing/rendering tool.
+  if (name === 'frame_events') {
+    try {
+      const id = args?.project_id;
+      if (typeof id !== 'string' || !/^p_[a-z0-9]+$/.test(id)) throw new Error('A valid project_id is required.');
+      const file = path.join(HOME, 'projects', id, 'project.json');
+      if (!fs.existsSync(file)) throw new Error('Project not found.');
+      const p = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (p.id !== id) throw new Error('Project identity mismatch.');
+      return { content: [text(JSON.stringify(readProjectEvents(p, { cursor: args.cursor, limit: args.limit })))] };
+    } catch (e) { return { content: [text('Error: ' + e.message)], isError: true }; }
+  }
   const h = handlers[name];
   if (!h) return { content: [text(`Unknown tool ${name}`)], isError: true };
   const exec = async () => {
