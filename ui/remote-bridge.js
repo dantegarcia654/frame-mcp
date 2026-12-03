@@ -10,7 +10,7 @@
   async function poll(){clearTimeout(timer);try{if(meta?.media?.state&&!document.hidden){const r=await fetch(meta.media.state,{cache:'no-store'});if(!r.ok)throw new Error('Studio session expired. Ask ChatGPT to reopen FRAME.');const j=await r.json();if(j.editor&&(j.studio?.rev!==meta.studio?.rev||j.editor.version!==meta.editor.version))take({_meta:j});else if(j.media)meta.media.state=j.media.state;}if(job&&['queued','working'].includes(job.status)){const r=await call('frame_render_status',{job_id:job.job_id});job=r.structuredContent;if(job.status==='completed'){const a=document.createElement('a');a.textContent='Download MP4';a.href=job.download_url;a.onclick=e=>{e.preventDefault();open(job.download_url)};document.querySelector('#downloadExport')?.remove();a.id='downloadExport';document.querySelector('header').append(a);}if(job.status==='failed'||job.status==='interrupted')throw new Error('Export '+job.status);}}catch(e){document.querySelector('#connectionNote').textContent=e.message;}timer=setTimeout(poll,1500);}
   function open(url){return window.openai?.openExternal?window.openai.openExternal({href:url}):rpc('ui/open-link',{url});}
   window.FRAME_REMOTE={
-    connect(fn){listener=fn;if(meta)take({_meta:meta});poll();},
+    connect(fn){listener=fn;queueMicrotask(()=>{if(meta)take({_meta:meta});poll();});},
     url(path){const key=path.split('?')[0];return meta?.media?.files?.[key]||'';},
     async post(body){
       if(window.FRAME_TEST_CONTEXT)body={...body,test_context:'automated-ui-check'};

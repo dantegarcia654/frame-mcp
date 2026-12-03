@@ -20,7 +20,7 @@ async function main(){
   fs.mkdirSync(tmp,{mode:0o700});
   try{const archive=spawnSync('git',['archive','--format=tar',sha],{cwd:repo,maxBuffer:64*1024*1024});if(archive.status!==0)throw Error('Could not archive commit');
    run('tar',['-xf','-','-C',tmp],repo,{input:archive.stdout});
-   const checks=[['--test','test/project-events.test.js','test/remote-auth.test.js','test/remote-studio.test.js','test/workflows.test.js'],['test/smoke.js']];
+   const checks=[['--test','test/project-events.test.js','test/remote-auth.test.js','test/remote-studio.test.js','test/workflows.test.js','test/studio-bootstrap.test.js'],['test/smoke.js']];
    for(const a of checks){console.log('Checking '+a.join(' '));run(process.execPath,a,tmp,{stdio:'inherit'});}
    const manifest={commit:sha,version:JSON.parse(fs.readFileSync(path.join(tmp,'package.json'))).version,checkedAt:new Date().toISOString(),checks:checks.map(a=>a.join(' '))};
    fs.writeFileSync(path.join(tmp,'release.json'),JSON.stringify(manifest,null,2));fs.renameSync(tmp,dest);console.log(dest);

@@ -620,7 +620,7 @@ const handlers = {
     const result=await handlers.frame_edit({project_id:p.id,ops,fast:true,atomic:true,expected_rev:expected,agent:a.agent||'Editing skill',summary:`/${w.name} · v${w.version}`});
     const failed=result.find(c=>c.type==='text'&&/✗/.test(c.text));if(failed)throw new Error(failed.text);
     p.workflowRuns=[...(p.workflowRuns||[]),{name:w.name,version:w.version,at:new Date().toISOString()}].slice(-100);save(p);
-    return [text(JSON.stringify({workflow:w.name,version:w.version,changed:true,duration:projectDuration(p)}))];
+    return [text(JSON.stringify({workflow:w.name,version:w.version,changed:timelineRevision(p)!==expected,duration:projectDuration(p)}))];
   },
   async frame_editor(a) {
     const p=current(a.project_id),b=a.request||{};
