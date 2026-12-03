@@ -40,7 +40,7 @@ node scripts/release-remote.mjs status
 node scripts/release-remote.mjs rollback
 ```
 
-After tool schemas or UI resource names change, refresh the app's actions in ChatGPT and open a new chat. Do not remove the connection as the first troubleshooting step. If a stale widget error remains in an already-open chat, reload that chat.
+After tool schemas or UI resource names change, refresh the app's actions in ChatGPT and open a new chat. Do not remove the connection as the first troubleshooting step. Historical tool-result widgets can retain the UI snapshot from when they were created. Reopen the studio with a new `frame_studio` call or start a fresh chat after a UI update; reloading alone may leave the old widget unchanged.
 
 ## Address and startup limits
 
