@@ -197,11 +197,12 @@ export function createRemoteStudio({ root, publicUrl, auth, token, callEngine, r
       switch (name) {
         case 'frame_editor_action': {
           const r=checked(await callEngine('frame_editor',{project_id:p.id,expected_rev:a.expected_rev,request:a.request}));
+          if(a.request.action==='workflow_save')skills?.reload();
           const data=JSON.parse(r.content.find(c=>c.type==='text').text);return {...projectResult(getProject(p.id),'Studio updated.'),structuredContent:data};
         }
         case 'frame_list_workflows':case 'frame_save_workflow':case 'frame_run_workflow': {
           const action={frame_list_workflows:'list',frame_save_workflow:'save',frame_run_workflow:'run'}[name];
-          const r=checked(await callEngine('frame_workflow',{...a,action}));const data=JSON.parse(r.content.find(c=>c.type==='text').text);
+          const r=checked(await callEngine('frame_workflow',{...a,action}));const data=JSON.parse(r.content.find(c=>c.type==='text').text);if(action==='save')skills?.reload();
           return p?{...projectResult(getProject(p.id),'Editing skill applied.'),structuredContent:data}:ok(JSON.stringify(data),data);
         }
         case 'frame_list_footage': {

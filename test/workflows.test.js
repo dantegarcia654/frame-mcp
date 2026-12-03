@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {createWorkflows,workflowOps,timelineRevision} from '../src/workflows.js';
+import {createSkills} from '../src/remote-skills.js';
 import {newProject,applyOp,projectDuration} from '../src/project.js';
 
 test('personal sequences survive reload with versions, instructions, and private Skill packages',()=>{
@@ -14,6 +15,11 @@ test('personal sequences survive reload with versions, instructions, and private
  const second=store.save({...first,steps:[{type:'assemble'}]},1);assert.equal(second.version,2);
  assert.equal(JSON.parse(fs.readFileSync(path.join(dir,'my_opening','versions','1.json'))).steps.length,3);
  assert.match(fs.readFileSync(path.join(dir,'skills','my-opening','SKILL.md'),'utf8'),/frame_run_workflow/);
+ const skillView=createSkills({dirs:[new URL('../skills',import.meta.url).pathname,path.join(dir,'skills')]});
+ assert.match(skillView.readByName('cut-deadspace').text,/version: "1"/);
+ store.save({name:'cut_deadspace',description:'My personal pacing',steps:[{type:'assemble'},{type:'cut_deadspace',style:'natural'}]},1);
+ skillView.reload();assert.match(skillView.readByName('cut-deadspace').text,/version: "2"/,'the owner definition overrides the bundled default');
+ assert.match(skillView.readByName('cut-deadspace').text,/My personal pacing/);
  assert.throws(()=>store.save({name:'../escape',description:'no',steps:[{type:'assemble'}]},0),/command name/);
  assert.throws(()=>store.save({name:'shell_command',description:'no',steps:[{type:'exec',command:'anything'}]},0),/Unsupported/);
  assert.throws(()=>store.save({name:'bad_style',description:'no',steps:[{type:'caption_style',style:{file:'/private'}}]},0),/unsupported/);

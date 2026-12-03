@@ -71,7 +71,7 @@ export function createSkills({ dirs = [], log = () => {} }) {
       const candidates = fs.existsSync(path.join(root, 'SKILL.md')) ? [root] : fs.readdirSync(root, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.startsWith('.')).map((e) => path.join(root, e.name));
       for (const d of candidates) {
         if (!fs.existsSync(path.join(d, 'SKILL.md'))) continue;
-        try { const s = loadSkill(d); if (!next.has(s.name)) next.set(s.name, s); } catch (e) { log(`skill skipped: ${e.message}`); }
+        try { const s = loadSkill(d); next.set(s.name, s); } catch (e) { log(`skill skipped: ${e.message}`); }
       }
     }
     skills = next; loadedAt = Date.now();
@@ -80,11 +80,12 @@ export function createSkills({ dirs = [], log = () => {} }) {
   const entry = (s) => ({ uri: s.uri, frontmatter: s.frontmatter, resources: s.files.map(({ uri, digest, size }) => ({ uri, digest, size })) });
   const findFile = (uri) => { const m = /^skill:\/\/([^/]+)\/(.+)$/.exec(String(uri || '')); const s = m && fresh().get(m[1]); return s && s.files.find((f) => f.path === m[2]); };
   return {
-    list: () => ({ resultType: 'complete', skills: [...fresh().values()].map(entry), ttlMs: 300000, cacheScope: 'private' }),
-    get: (uri) => { const s = [...fresh().values()].find((x) => x.uri === uri); if (!s) throw Object.assign(new Error('Unknown skill'), { rpcCode: -32602 }); return { resultType: 'complete', skill: entry(s), ttlMs: 300000, cacheScope: 'private' }; },
+    reload,
+    list: () => ({ resultType: 'complete', skills: [...fresh().values()].map(entry), ttlMs: 5000, cacheScope: 'private' }),
+    get: (uri) => { const s = [...fresh().values()].find((x) => x.uri === uri); if (!s) throw Object.assign(new Error('Unknown skill'), { rpcCode: -32602 }); return { resultType: 'complete', skill: entry(s), ttlMs: 5000, cacheScope: 'private' }; },
     resources: () => [...fresh().values()].flatMap((s) => s.files.map((f) => ({ uri: f.uri, name: `${s.name}/${f.path}`, mimeType: f.mimeType, size: f.size }))),
     read: (uri) => { const f = findFile(uri); if (!f) return null; return isText(f.mimeType) ? { uri: f.uri, mimeType: f.mimeType, text: f.bytes.toString('utf8') } : { uri: f.uri, mimeType: f.mimeType, blob: f.bytes.toString('base64') }; },
-    summary: () => [...fresh().values()].map((s) => ({ name: s.name, description: s.frontmatter.description, files: s.files.map((f) => f.path) })),
+    summary: () => [...fresh().values()].map((s) => ({ name: s.name, description: s.frontmatter.description, version: s.frontmatter.metadata?.version, files: s.files.map((f) => f.path) })),
     // Media bundled with a skill (music, stills, sample clips) can be imported into an edit; nothing outside skill folders.
     mediaFile: (name, file) => { const s = fresh().get(name); if (!s) throw new Error(`No skill named "${name}"`); const f = s.files.find((x) => x.path === file); if (!f) throw new Error(`Skill "${name}" has no file "${file}"`); if (!/^(audio|video|image)\//.test(f.mimeType) || f.mimeType === 'image/svg+xml') throw new Error(`"${file}" is not audio, video or an image`); return f.abs; },
     readByName: (name, file = 'SKILL.md') => { const s = fresh().get(name); if (!s) throw new Error(`No skill named "${name}". frame_list_skills names the available skills.`); const f = s.files.find((x) => x.path === file); if (!f) throw new Error(`Skill "${name}" has no file "${file}"`); if (!isText(f.mimeType)) throw new Error(`"${file}" is not a text file`); return { skill: name, file, uri: f.uri, text: f.bytes.toString('utf8') }; },
