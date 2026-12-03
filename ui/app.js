@@ -1162,4 +1162,4 @@ async function executeCanvasPrompt(job){
 }
 document.addEventListener('visibilitychange',()=>processPromptJobs(P?.promptJobs||[]));
 
-mountWorkflows({post, getProject:()=>P, getSelected:()=>sel, toast});
+mountWorkflows({post, getProject:()=>P, getSelected:()=>sel, toast, hostPlanning: Boolean(remote)});

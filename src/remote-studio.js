@@ -52,8 +52,8 @@ const TOOLS = [
   tool('frame_render_start', 'Export MP4', 'Export the timeline to an MP4 (final = full resolution, draft = half). Returns a job_id at once; poll frame_render_status for the download link.', { ...pid, quality: { type: 'string', enum: ['draft', 'final'] } }, ['project_id'], { invoking: 'Starting the export', invoked: 'Export started' }),
   tool('frame_render_status', 'Export status', 'Read an export job\'s status; when completed it includes a temporary download link for the MP4.', { job_id: str }, ['job_id'], { readOnly: true }),
   tool('frame_events', 'Project events', 'Read persisted import and export events after a cursor (FRAME-specific replay; not native MCP events).', { ...pid, cursor: str, limit: int(1, 100) }, ['project_id'], { readOnly: true }),
-  tool('frame_list_skills', 'List editing skills', 'List the editing skills (house styles and workflows) installed in FRAME. Read the relevant one with frame_read_skill before planning an edit.', {}, [], { readOnly: true }),
-  tool('frame_read_skill', 'Read editing skill', 'Read an editing skill\'s instructions (SKILL.md) or one of its reference files.', { name: { type: 'string', description: 'Skill name from frame_list_skills.' }, file: { type: 'string', description: 'Default SKILL.md.' } }, ['name'], { readOnly: true }),
+  tool('frame_list_skills', 'List editing skills', 'List installed FRAME skills, including private planning skills and their versions. Use frame_read_skill to load instructions. Executable editing sequences are listed by frame_list_workflows.', {}, [], { readOnly: true, visibility: ['model', 'app'] }),
+  tool('frame_read_skill', 'Read editing skill', 'Read an editing skill\'s instructions (SKILL.md) or a reference file. Pass expected_digest when a studio request specifies the selected version’s digest.', { name: { type: 'string', description: 'Skill name from frame_list_skills.' }, file: { type: 'string', description: 'Default SKILL.md.' }, expected_digest: str }, ['name'], { readOnly: true }),
   tool('frame_import_media', 'Import staged media', 'Import an MP4 that an API client staged through the authenticated /media endpoint (media_id). Not used by chat hosts.', { ...pid, media_id: str }, ['project_id', 'media_id'], { visibility: ['app'] }),
 ];
 
@@ -66,7 +66,8 @@ TOOLS.push(
 
 const INSTRUCTIONS = `FRAME is a real video editor running on the owner's own computer. You edit their actual footage on a real timeline, and every result (preview frames, preview video, MP4) is measured, not imagined.
 Workflow: frame_list_skills → frame_read_skill (follow the owner's house style) → frame_list_footage → frame_create_project → frame_import_footage → open frame_studio once so the owner watches the edit live → build the cut (frame_add_clip, frame_trim_clip, frame_add_text, …) → check with frame_preview → apply the owner's revisions on the SAME project → frame_render_start (final) and give the download link from frame_render_status.
-For a slash command such as /cut_deadspace, call frame_list_workflows, read frame_project_state, and frame_run_workflow with the current rev. Saved skills persist across chats. Use frame_save_workflow when the owner asks to remember a repeatable sequence or style. Always pass the explicit project_id. Footage is referred to by footage_id and asset IDs, never file paths. Every edit can be undone (frame_undo). Do not claim a render succeeded until frame_render_status says completed.`;
+For a slash command such as /cut_deadspace, call frame_list_workflows, read frame_project_state, and frame_run_workflow with the current rev. Saved skills persist across chats. Use frame_save_workflow when the owner asks to remember a repeatable sequence or style. Always pass the explicit project_id. Footage is referred to by footage_id and asset IDs, never file paths. Every edit can be undone (frame_undo). Do not claim a render succeeded until frame_render_status says completed.
+For a planning draft, read the requested skill (with expected_digest when supplied), read the named project's state and inspect visual evidence with frame_preview. Present the draft in chat for review. A draft request authorizes inspection only. Place approved captions with the existing caption tools when the owner asks. Keep video-specific feedback scoped to that project unless the owner explicitly asks to save a reusable preference.`;
 
 const ok = (text, structuredContent, _meta) => ({ content: [{ type: 'text', text }], ...(structuredContent ? { structuredContent } : {}), ...(_meta ? { _meta } : {}) });
 const bad = (message) => ({ content: [{ type: 'text', text: message }], isError: true });
@@ -325,7 +326,11 @@ export function createRemoteStudio({ root, publicUrl, auth, token, callEngine, r
         }
         case 'frame_events': { const r = checked(await callEngine('frame_events', { project_id: p.id, ...(a.cursor === undefined ? {} : { cursor: a.cursor }), ...(a.limit === undefined ? {} : { limit: a.limit }) })); const data = JSON.parse(textOf(r)); return ok(`Project event page: ${data.events.length} events.`, data); }
         case 'frame_list_skills': { const list = skills ? skills.summary() : []; return ok(list.length ? JSON.stringify(list) : 'No editing skills are installed.', { skills: list }); }
-        case 'frame_read_skill': { assert(skills, 'No editing skills are installed'); const s = skills.readByName(a.name, a.file || 'SKILL.md'); return ok(s.text, { skill: s.skill, file: s.file, uri: s.uri }); }
+        case 'frame_read_skill': {
+          assert(skills, 'No editing skills are installed');
+          const { text, ...info } = skills.readByName(a.name, a.file || 'SKILL.md', a.expected_digest);
+          return ok(text, info);
+        }
       }
       throw new Error(`Unhandled tool ${name}`);
     } catch (e) { return bad(e.message); }

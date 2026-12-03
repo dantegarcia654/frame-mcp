@@ -24,6 +24,12 @@ Use `/cut_deadspace` in the studio command box, select it in the skill picker, o
 
 **Save sequence as skill** combines assembly, pause removal and a selected caption/picture/effect style. The agent can also list, save and run explicit data steps through the workflow tools. Definitions, instructions, versions and run history persist in FRAME's private data root across chats, restarts and code releases. Generated Skill packages are discoverable through the existing skills extension/read-skill tool. Only the generic editing and dead-space skills are distributed with the repository.
 
+### Planning in chat
+
+In the hosted studio, choose **Plan in chat**, select an installed planning skill and choose **Request draft**. FRAME sends the host assistant the current project ID and revision and the selected skill's version and instruction digest. The assistant reads the private instructions through `frame_read_skill`, checks the named project's timeline and looks at composited frames before drafting in chat. For a caption story, the review includes timing, exact caption copy, the purpose of each beat and its visual evidence. If footage is unavailable, the assistant identifies what it needs to verify. Ask the assistant to place the captions after review, using the existing editable text clips. Feedback applies to the current video unless you explicitly ask to save a reusable preference.
+
+Install planning packages in FRAME's existing private skill directories. In a new package or version, set `metadata.version` to a positive integer and `metadata.frame-mode` to `planning` in `SKILL.md`. FRAME also recognizes the existing private `caption-story` v1 package. Keep prior versions in a private archive outside the active skill directories, increment the version for revisions and reopen the studio after replacing a package. The digest check binds a draft request to the selected `SKILL.md`. These packages can also be requested directly in a chat with the FRAME tools connected.
+
 ## Security and transport
 
 - Single-owner OAuth with PKCE, constrained client metadata/redirects, opaque hashed tokens, rotation, and local-only owner approval. Approval requests and code attempts are rate-limited.
