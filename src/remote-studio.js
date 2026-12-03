@@ -19,7 +19,7 @@ const TOOLS=[
  tool('frame_studio','Open the interactive FRAME timeline. The app displays the project; do not repeat its contents.',pid,['project_id'],true,true),
  tool('frame_project_state','Read a compact project summary; detailed timeline is available to the app.',pid,['project_id'],true),
  tool('frame_preview','Return a real composited frame: a compact model thumbnail and a larger app image.',{...pid,time:num},['project_id','time'],true),
- tool('frame_render_start','Queue a real MP4 export and return a job ID immediately.',{...pid,quality:{type:'string',enum:['draft','final']}},['project_id']),
+ tool('frame_render_start','Queue a real MP4 export of the timeline as it exists when the worker starts; return a job ID immediately.',{...pid,quality:{type:'string',enum:['draft','final']}},['project_id']),
  tool('frame_render_status','Read the saved status and export handle of a render job.',{job_id:str},['job_id'],true),
  tool('frame_events','Read persisted project events after an independent cursor.',{...pid,cursor:str,limit:{type:'integer',minimum:1,maximum:100}},['project_id'],true),
  tool('frame_read_skill','Read the current versioned short-form editing recipe.',{},[],true)
@@ -45,7 +45,7 @@ export function createRemoteStudio({root,token,callEngine,readProject,appHtml,re
  const jobFile=id=>path.join(dirs.jobs,id+'.json');
  const getProject=id=>{assert(projectId(id),'Invalid project ID');const p=readProject(id);assert(p&&p.id===id,'Project not found');return p;};
  const snapshot=p=>({project_id:p.id,name:p.name,width:p.width,height:p.height,version:p.version,assets:Object.values(p.assets||{}).map(a=>({id:a.id,name:a.name,kind:a.kind,duration:a.duration})),clips:(p.clips||[]).map(c=>({id:c.id,asset:c.asset,kind:c.kind,track:c.track,start:c.start,in:c.in,out:c.out,speed:c.speed||1}))});
- const projectResult=p=>{const studio=snapshot(p);return result('FRAME project '+p.id+'; '+studio.assets.length+' assets, '+studio.clips.length+' clips.',{project_id:p.id,version:p.version},{studio});};
+ const projectResult=p=>{const studio=snapshot(p);const summary={project_id:p.id,version:p.version,assets:studio.assets.slice(0,100).map(({id,kind,duration})=>({id,kind,duration})),clips:studio.clips.slice(0,100).map(({id,asset,track,start,in:source_in,out:source_out})=>({id,asset,track,start,source_in,source_out})),truncated:studio.assets.length>100||studio.clips.length>100};return result('FRAME project '+p.id+'; '+studio.assets.length+' assets, '+studio.clips.length+' clips. IDs and source ranges: '+JSON.stringify(summary),summary,{studio});};
  const getJob=id=>{assert(uuid(id),'Invalid job ID');assert(fs.existsSync(jobFile(id)),'Job not found');return read(jobFile(id));};
  // Restart recovery is explicit; never silently replay a possibly completed render.
  for(const name of fs.readdirSync(dirs.jobs)){if(!/^[0-9a-f-]+\.json$/.test(name))continue;const file=path.join(dirs.jobs,name),j=read(file);if(['queued','working'].includes(j.status))atomic(file,{...j,status:'interrupted'});}
@@ -68,7 +68,7 @@ export function createRemoteStudio({root,token,callEngine,readProject,appHtml,re
     case 'frame_import_media':{
      assert(uuid(a.media_id),'Invalid media handle');
      const file=path.join(dirs.media,a.media_id+'.mp4');assert(fs.existsSync(file),'Media not staged');
-     checked(await callEngine('frame_import',{project_id:p.id,paths:[file],prepare:false,decide:false}));
+     const imported=checked(await callEngine('frame_import',{project_id:p.id,paths:[file],prepare:false,decide:false}));assert(!textOf(imported).includes('✗'),'Media import reported failure');
      const fresh=getProject(p.id);assert(Object.values(fresh.assets||{}).some(x=>x.path===file),'Import did not register the staged media');return projectResult(fresh);
     }
     case 'frame_add_clip':{
@@ -115,9 +115,9 @@ export function createRemoteStudio({root,token,callEngine,readProject,appHtml,re
    case 'initialize':return {protocolVersion:LEGACY.includes(a.protocolVersion)?a.protocolVersion:LEGACY[0],capabilities:caps,serverInfo:INFO,instructions};
    case 'server/discover':return {supportedVersions:[MODERN,...LEGACY],capabilities:caps,_meta:{'io.modelcontextprotocol/serverInfo':INFO},instructions,ttlMs:0,cacheScope:'private'};
    case 'ping':return {};
-   case 'tools/list':return {tools:TOOLS};
+   case 'tools/list':return {tools:TOOLS,ttlMs:0,cacheScope:'private'};
    case 'tools/call':return toolCall(a.name,a.arguments||{});
-   case 'resources/list':return {resources};
+   case 'resources/list':return {resources,ttlMs:0,cacheScope:'private'};
    case 'resources/templates/list':return {resourceTemplates:[]};
    case 'resources/read':if(a.uri===URI)return {contents:[{uri:URI,mimeType:'text/html;profile=mcp-app',text:appHtml}]};if(a.uri===SKILL)return {contents:[{uri:SKILL,mimeType:'text/markdown',text:RECIPE}]};break;
    case 'prompts/list':return {prompts:[{name:'frame_short_form_edit',description:'Reusable short-form edit workflow v1'}]};
@@ -156,7 +156,7 @@ export function createRemoteStudio({root,token,callEngine,readProject,appHtml,re
     if(['tools/call','resources/read','prompts/get'].includes(m.method)&&req.headers['mcp-name']!==name)return err(400,-32020,'Header mismatch');
    }else if(header&&!LEGACY.includes(header))return err(400,-32022,'Unsupported protocol version',{supported:[MODERN,...LEGACY],requested:header});
    if(m.id===undefined){if(!modern&&m.method==='notifications/initialized'){res.writeHead(202);return res.end();}return err(400,-32600,'Invalid request');}
-   try{const value=await rpc(m);return json(res,200,{jsonrpc:'2.0',id:m.id,result:modern?{resultType:'complete',...value}:value});}catch(e){return err(modern?404:200,e.rpcCode||-32603,e.message);}
+   try{const value=await rpc(m);return json(res,200,{jsonrpc:'2.0',id:m.id,result:modern?{...value,resultType:'complete',_meta:{...value._meta,'io.modelcontextprotocol/serverInfo':INFO}}:value});}catch(e){return err(modern?404:200,e.rpcCode||-32603,e.message);}
   }catch(e){if(!res.headersSent)json(res,e.httpCode||400,{error:e.message});else res.destroy();}
  });
  return server;
