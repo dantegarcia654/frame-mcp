@@ -15,7 +15,7 @@ export function buildStudio(repo) {
   visit('app.js');
   const js=`(()=>{const modules={};${modules.join('\n')}})();`.replace(/<\/script/gi,'<\\/script');
   const bridge=fs.readFileSync(path.join(root,'remote-bridge.js'),'utf8').replace(/<\/script/gi,'<\\/script');
-  const css=fs.readFileSync(path.join(root,'style.css'),'utf8')+'\n'+fs.readFileSync(path.join(root,'remote.css'),'utf8');
+  const css=['style.css','remote.css','mobile.css'].map(file=>fs.readFileSync(path.join(root,file),'utf8')).join('\n');
   return fs.readFileSync(path.join(root,'index.html'),'utf8').replace(/<link[^>]+(?:favicon|stylesheet)[^>]*>/g,'')
     .replace(/Claude/g,'ChatGPT').replace('</head>',`<style>${css}</style></head>`)
     .replace('<script type="module" src="/app.js"></script>',`<script>${bridge}</script><script>${js}</script>`);

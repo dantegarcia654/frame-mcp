@@ -48,7 +48,7 @@ const TOOLS = [
   tool('frame_studio', 'Open FRAME studio', 'Show the live FRAME studio for a project: a playable preview of the current timeline, the clips and captions, and Undo / Render controls. It updates itself as the edit changes; do not repeat its contents.', pid, ['project_id'], { readOnly: true, ui: true, invoking: 'Opening FRAME', invoked: 'FRAME studio' }),
   tool('frame_project_state', 'Read project', 'Read the timeline: assets, clips with IDs, tracks, timeline start, source in/out, and caption text.', pid, ['project_id'], { readOnly: true }),
   tool('frame_preview', 'Look at frames', 'See the actual composited frame(s) of the timeline at given times — the same pixels the export will have. Use it to check framing and captions.', { ...pid, time: { type: 'number', minimum: 0 }, times: { type: 'array', items: { type: 'number', minimum: 0 }, maxItems: 4 } }, ['project_id'], { readOnly: true, invoking: 'Drawing the frame', invoked: 'Frame ready' }),
-  tool('frame_preview_video', 'Preview video', 'Make a small, fast playable preview of the timeline as it is now (not the export). Returns a temporary link.', pid, ['project_id'], { readOnly: true, invoking: 'Rendering a preview', invoked: 'Preview ready' }),
+  tool('frame_preview_video', 'Preview video', 'Open FRAME Studio for live playback of the current timeline from its source previews.', pid, ['project_id'], { readOnly: true, ui: true, invoking: 'Opening live preview', invoked: 'Live preview' }),
   tool('frame_render_start', 'Export MP4', 'Export the timeline to an MP4 (final = full resolution, draft = half). Returns a job_id at once; poll frame_render_status for the download link.', { ...pid, quality: { type: 'string', enum: ['draft', 'final'] } }, ['project_id'], { invoking: 'Starting the export', invoked: 'Export started' }),
   tool('frame_render_status', 'Export status', 'Read an export job\'s status; when completed it includes a temporary download link for the MP4.', { job_id: str }, ['job_id'], { readOnly: true }),
   tool('frame_events', 'Project events', 'Read persisted import and export events after a cursor (FRAME-specific replay; not native MCP events).', { ...pid, cursor: str, limit: int(1, 100) }, ['project_id'], { readOnly: true }),
@@ -121,6 +121,9 @@ export function createRemoteStudio({ root, publicUrl, auth, token, callEngine, r
   const duration = (p) => Math.max(0, ...p.clips.map(clipEnd));
   // The engine's p.version also counts feed updates; previews follow the timeline's actual content instead.
   const rev = timelineRevision;
+  const assetCache = (p) => path.join(projectsDir, p.id, 'cache');
+  const proxyFile = (p, a) => path.join(assetCache(p), `${a.id}.proxy.mp4`);
+  const hasProxy = (p, a) => !!a.proxy && fs.existsSync(proxyFile(p, a));
   const snapshot = (p) => ({
     project_id: p.id, name: p.name, width: p.width, height: p.height, fps: p.fps, version: p.version, rev: rev(p), duration: Math.round(duration(p) * 1000) / 1000,
     assets: Object.values(p.assets || {}).map((a) => ({ id: a.id, name: a.name, kind: a.kind, duration: a.duration })),
@@ -136,7 +139,10 @@ export function createRemoteStudio({ root, publicUrl, auth, token, callEngine, r
       assets:Object.fromEntries(Object.values(p.assets||{}).map(a=>[a.id,pick(a,['id','name','kind','duration','width','height','fps','hasAudio','thumbs','hasEnv','cutout','busy','cutting','transcribing'])])),
       feed:(p.feed||[]).slice(-100).map(f=>({...pick(f,['id','ts','actor','agent','kind','op','revisionId','clipIds','t','renderId','done']),text:redact(f.text),why:redact(f.why)})),
       steps:[],promptJobs:[],renders:(p.renders||[]).map(r=>pick(r,['id','status','quality','duration','width','height','bytes','progress','loudness'])),pending:0};
-    const files={};for(const a of Object.values(p.assets||{}))for(const kind of ['media','thumbs','env','matte','track'])files[`/${kind}/${p.id}/${a.id}`]=signed(`/media/file/${p.id}/${kind}/${a.id}`);
+    const files={};for(const a of Object.values(p.assets||{}))for(const kind of ['media','thumbs','env','matte','track']){
+      const rendition = kind === 'media' ? (hasProxy(p, a) ? 'proxy' : 'original') : kind;
+      files[`/${kind}/${p.id}/${a.id}`]=signed(`/media/file/${p.id}/${rendition}/${a.id}`);
+    }
     const jobs={};for(const name of fs.readdirSync(dirs.jobs)){try{const j=read(path.join(dirs.jobs,name));if(j.project_id===p.id&&j.status==='completed'){const r=p.renders.find(r=>r.file&&path.basename(r.file)===j.filename);if(r){jobs[r.id]=j.id;files[`/render/${p.id}/${r.id}`]=signed(`/exports/${j.id}`);}}}catch{}}
     return {studio:snapshot(p),editor,projects:listProjects().map(x=>({id:x.project_id,name:x.name})),media:{state:signed(`/media/state/${p.id}`),preview:duration(p)?signed(`/media/preview/${p.id}/${rev(p)}.mp4`):null,files},exportJobs:jobs,publicUrl};
   }
@@ -295,10 +301,12 @@ export function createRemoteStudio({ root, publicUrl, auth, token, callEngine, r
           return { content: [{ type: 'text', text: `Composited frame${times.length > 1 ? 's' : ''} at ${times.join(', ')}s of v${p.version}.` }, ...thumbs], _meta: { preview: images.map((im) => ({ mimeType: im.mimeType, data: im.data })) } };
         }
         case 'frame_preview_video': {
-          const r0 = rev(p), file = await previewFile(p, r0);
-          const url = signed(`/media/preview/${p.id}/${r0}.mp4`);
-          const s = { project_id: p.id, version: p.version, rev: r0, url, expires_in_s: MEDIA_TTL, bytes: fs.statSync(file).size };
-          return ok(`Preview of the current edit (rev ${r0}) ready (temporary link, ${MEDIA_TTL / 60} min): ${url}`, s);
+          assert(duration(p) > 0, 'The timeline is empty — nothing to preview.');
+          for (const id of new Set(p.clips.map((c) => c.asset).filter(Boolean))) {
+            const a = p.assets[id];
+            assert(a && ((a.path && fs.existsSync(a.path)) || hasProxy(p, a)), `Preview source ${id} is unavailable`);
+          }
+          return projectResult(p, 'Use Play in FRAME Studio to preview the current edit.');
         }
         case 'frame_render_start': {
           assert(p.clips.length, 'The timeline is empty');
@@ -398,10 +406,11 @@ export function createRemoteStudio({ root, publicUrl, auth, token, callEngine, r
         if (!['GET', 'HEAD'].includes(req.method)) return json(res, 405, { error: 'GET only' }, CORS);
         if (!signatureOk(url) && !authenticated(req)) return json(res, 403, { error: 'This link expired or is invalid. Ask FRAME for a new one.' }, CORS);
         let m;
-        if ((m = /^\/media\/file\/(p_[a-z0-9]+)\/(media|thumbs|env|matte|track)\/(a[0-9]+)$/.exec(url.pathname))) {
-          const p=getProject(m[1]),a=p.assets[m[3]];assert(a,'Unknown asset');const cache=path.join(projectsDir,p.id,'cache');
+        if ((m = /^\/media\/file\/(p_[a-z0-9]+)\/(media|original|proxy|thumbs|env|matte|track)\/(a[0-9]+)$/.exec(url.pathname))) {
+          const p=getProject(m[1]),a=p.assets[m[3]];assert(a,'Unknown asset');const cache=assetCache(p);
           let file,type;const kind=m[2];
-          if(kind==='media'){file=a.proxy?path.join(cache,`${a.id}.proxy.mp4`):a.path;type=a.kind==='image'?({'.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp'}[path.extname(file).toLowerCase()]||'application/octet-stream'):a.kind==='audio'?'audio/mp4':'video/mp4';}
+          if(kind==='proxy'||(kind==='media'&&hasProxy(p,a))){file=proxyFile(p,a);type='video/mp4';}
+          else if(kind==='media'||kind==='original'){file=a.path;type=a.kind==='image'?({'.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp'}[path.extname(file).toLowerCase()]||'application/octet-stream'):a.kind==='audio'?'audio/mp4':'video/mp4';}
           else{const suffix={thumbs:'.thumbs.jpg',env:'.env.json',matte:'.matte.mp4',track:'.track.json'}[kind];file=path.join(cache,a.id+suffix);type=kind==='thumbs'?'image/jpeg':kind==='matte'?'video/mp4':'application/json';}
           assert(file&&fs.existsSync(file),'Asset is not prepared yet');return sendFile(req,res,file,type);
         }
