@@ -21,6 +21,7 @@ import { decisionsConfig, PACKS, MODEL, THRESHOLD, MAX_SECONDS, makeDecisionProx
 import { drawTextsHeadless } from './text.js';
 import { textKey } from '../ui/text-draw.js';
 import { speechCutoffs, cutoffLines, deadAir, deadAirLines } from './speechcheck.js';
+import { ASSEMBLY_EXPERIMENT, createAssemblyRunner } from './assembly-experiment.js';
 
 const UI_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'ui');
 const PACE = Number(process.env.FRAME_PACE ?? 140);
@@ -35,10 +36,14 @@ let lastCallAt = 0;
 const pdir = (id) => mkdirp(path.join(HOME, 'projects', id));
 const cacheFile = (p, name) => path.join(mkdirp(path.join(pdir(p.id), 'cache')), name);
 // Atomic: write a temp file, then rename over project.json. A full disk then fails the save, never empties the project.
-function save(p) {
+function save(p, { strict = false } = {}) {
   p.updatedAt = Date.now(); const f = path.join(pdir(p.id), 'project.json'), tmp = `${f}.${process.pid}.tmp`;
   try { fs.writeFileSync(tmp, JSON.stringify(p)); fs.renameSync(tmp, f); }
-  catch (e) { try { fs.rmSync(tmp, { force: true }); } catch {} console.error(`Frame could not save ${p.id}: ${e.message}`); p.saveError = e.code || e.message; }
+  catch (e) {
+    try { fs.rmSync(tmp, { force: true }); } catch {}
+    if (strict) throw e;
+    console.error(`Frame could not save ${p.id}: ${e.message}`); p.saveError = e.code || e.message;
+  }
 }
 function load(id) {
   if (projects.has(id)) return projects.get(id);
@@ -104,10 +109,13 @@ async function drawEffects(p, { window: win, times, view } = {}) {
 function publicProject(p) {
   const assets = {};
   for (const a of Object.values(p.assets)) assets[a.id] = { ...a, transcript: a.transcript ? { engine: a.transcript.engine, words: a.transcript.words.length } : undefined };
-  return { ...p, assets, inbox: undefined, pending: (p.inbox || []).length, duration: projectDuration(p) };
+  return { ...p, assets, inbox: undefined, assemblyExperiment: undefined, pending: (p.inbox || []).length, duration: projectDuration(p) };
 }
 function emit(p, extra) {
   if (p) { p.version++; save(p); }
+  broadcastState(p, extra);
+}
+function broadcastState(p, extra) {
   const msg = `data: ${JSON.stringify({ type: 'state', project: p && p.id === currentId ? publicProject(p) : currentId ? publicProject(load(currentId)) : null, projects: listProjects(), lastCallAt, ...extra })}\n\n`;
   for (const c of clients) c.write(msg);
 }
@@ -170,6 +178,33 @@ function snapshot(p) {
   if (h.undo.length > 100) h.undo.shift();
   h.redo = [];
 }
+
+const runAssembly = createAssemblyRunner({
+  persist(p, job) {
+    const draft = { ...p, assemblyExperiment: job };
+    save(draft, { strict: true });
+    Object.assign(p, draft);
+  },
+  commit(p, proposal, receipt) {
+    // The native editor validates the whole batch on a draft. Publish only after the clips and
+    // receipt have landed together, so a retry never sees half of a successful sequence.
+    const draft = { ...p, clips: [...p.clips], tracks: [...p.tracks],
+      revisions: [...(p.revisions || [])], feed: [...p.feed], version: p.version + 1 };
+    const agent = `Assembly · ${proposal.sequence}`;
+    const clipIds = [];
+    for (const op of proposal.ops) {
+      const r = applyRevision(draft, op, {}, { type: 'agent', name: agent });
+      clipIds.push(...r.clipIds);
+      feed(draft, { revisionId: r.revision?.id, kind: 'op', op: op.op, text: r.text, clipIds: r.clipIds, t: r.t, agent });
+    }
+    draft.assemblyExperiment = receipt(draft, clipIds, Date.now());
+    save(draft, { strict: true });
+    snapshot(p);
+    Object.assign(p, draft);
+    broadcastState(p, { focus: { clipIds, t: proposal.ops[0].start, agent } });
+    return p.assemblyExperiment;
+  },
+});
 function timeTravel(p, dir) {
   const h = history.get(p.id); const from = dir === 'undo' ? h?.undo : h?.redo, to = dir === 'undo' ? h?.redo : h?.undo;
   if (!from?.length) return false;
@@ -938,6 +973,14 @@ const handlers = {
     return [text(await swarmRun(p, a))];
   },
 
+  ...(ASSEMBLY_EXPERIMENT ? {
+    async frame_assemble(a) {
+      const p = a.action === 'status' && a.project_id ? load(a.project_id) : current(a.project_id);
+      if (!p) throw new Error(`No project "${a.project_id}".`);
+      return [text(JSON.stringify(await runAssembly(p, a)))];
+    },
+  } : {}),
+
   async frame_wait(a) {
     const p = current(a.project_id);
     const until = Date.now() + Math.min(Number(a.timeout_s || 45), 50) * 1000;
@@ -1000,6 +1043,11 @@ let chain = Promise.resolve();
 async function callTool(name, args) {
   const h = handlers[name];
   if (!h) return { content: [text(`Unknown tool ${name}`)], isError: true };
+  // A poll does not change the open project, consume messages, or wait behind the run it is observing.
+  if (name === 'frame_assemble' && args.action === 'status') {
+    try { return { content: await h(args) }; }
+    catch (e) { return { content: [text(`Error: ${e.message}`)], isError: true }; }
+  }
   const exec = async () => {
     lastCallAt = Date.now();
     let p = null;
