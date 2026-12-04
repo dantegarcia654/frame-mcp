@@ -5,9 +5,28 @@
   const send=m=>parent.postMessage({jsonrpc:'2.0',...m},'*');
   const rpc=(method,params)=>new Promise((resolve,reject)=>{const id='studio-'+(++seq),timeout=setTimeout(()=>{pending.delete(id);reject(new Error('ChatGPT did not answer. Refresh the studio.'));},60000);pending.set(id,{resolve:v=>{clearTimeout(timeout);resolve(v)},reject:e=>{clearTimeout(timeout);reject(e)}});send({id,method,params})});
   const resize=()=>send({method:'ui/notifications/size-changed',params:{height:Math.max(600,Math.ceil(document.documentElement.scrollHeight)),width:document.documentElement.clientWidth}});
-  function take(r){const m=r?._meta||r?.toolResponseMetadata;if(m?.editor){for(const [key,url] of Object.entries(meta?.media?.files||{})){if(Number(new URL(url).searchParams.get('exp'))>Date.now()/1000+120&&m.media?.files?.[key])m.media.files[key]=url;}meta=m;if(listener)listener({type:'state',project:m.editor,projects:m.projects||[{id:m.editor.id,name:m.editor.name}],lastCallAt:Date.now()});if(listener&&!readySent){readySent=true;document.dispatchEvent(new Event('frame-project-ready'));}} if(r?.structuredContent?.job_id)job=r.structuredContent;resize();}
+  function keepMediaLinks(incoming) {
+    for (const [key, url] of Object.entries(meta?.media?.files || {})) {
+      const next = incoming.files?.[key];
+      if (!next) continue;
+      const old = new URL(url), fresh = new URL(next);
+      if (old.origin === fresh.origin && old.pathname === fresh.pathname && Number(old.searchParams.get('exp')) > Date.now() / 1000 + 120) incoming.files[key] = url;
+    }
+  }
+  function take(r){const m=r?._meta||r?.toolResponseMetadata;if(m?.editor){if(m.media)keepMediaLinks(m.media);meta=m;if(listener)listener({type:'state',project:m.editor,projects:m.projects||[{id:m.editor.id,name:m.editor.name}],lastCallAt:Date.now()});if(listener&&!readySent){readySent=true;document.dispatchEvent(new Event('frame-project-ready'));}} if(r?.structuredContent?.job_id)job=r.structuredContent;resize();}
   async function call(name,args){const o=window.openai;const r=o?.callTool?await o.callTool(name,args):await rpc('tools/call',{name,arguments:args});if(r?.isError)throw new Error(r.content?.[0]?.text||'FRAME could not apply this change');take(r);return r;}
-  async function poll(){clearTimeout(timer);try{if(meta?.media?.state&&!document.hidden){const r=await fetch(meta.media.state,{cache:'no-store'});if(!r.ok)throw new Error('Studio session expired. Ask ChatGPT to reopen FRAME.');const j=await r.json();if(j.editor&&(j.studio?.rev!==meta.studio?.rev||j.editor.version!==meta.editor.version))take({_meta:j});else if(j.media)meta.media.state=j.media.state;}if(job&&['queued','working'].includes(job.status)){const r=await call('frame_render_status',{job_id:job.job_id});job=r.structuredContent;if(job.status==='completed'){const a=document.createElement('a');a.textContent='Download MP4';a.href=job.download_url;a.onclick=e=>{e.preventDefault();open(job.download_url)};document.querySelector('#downloadExport')?.remove();a.id='downloadExport';document.querySelector('header').append(a);}if(job.status==='failed'||job.status==='interrupted')throw new Error('Export '+job.status);}}catch(e){document.querySelector('#connectionNote').textContent=e.message;}timer=setTimeout(poll,1500);}
+  async function pollState() {
+    if (!meta?.media?.state || document.hidden) return;
+    const requested = meta;
+    const response = await fetch(requested.media.state, {cache: 'no-store', signal: AbortSignal.timeout(5000)});
+    if (requested !== meta) return;
+    if (!response.ok) throw new Error('Studio session expired. Ask ChatGPT to reopen FRAME.');
+    const next = await response.json();
+    if (requested !== meta || next.editor?.id !== meta.editor.id || next.editor.version < meta.editor.version) return;
+    if (next.studio?.rev !== meta.studio?.rev || next.editor.version !== meta.editor.version) take({_meta: next});
+    else if (next.media) { keepMediaLinks(next.media); meta.media = next.media; }
+  }
+  async function poll(){clearTimeout(timer);try{await pollState();if(job&&['queued','working'].includes(job.status)){const r=await call('frame_render_status',{job_id:job.job_id});job=r.structuredContent;if(job.status==='completed'){const a=document.createElement('a');a.textContent='Download MP4';a.href=job.download_url;a.onclick=e=>{e.preventDefault();open(job.download_url)};document.querySelector('#downloadExport')?.remove();a.id='downloadExport';document.querySelector('header').append(a);}if(job.status==='failed'||job.status==='interrupted')throw new Error('Export '+job.status);}document.querySelector('#connectionNote').textContent='';}catch(e){document.querySelector('#connectionNote').textContent=e.message;}timer=setTimeout(poll,1500);}
   function open(url){return window.openai?.openExternal?window.openai.openExternal({href:url}):rpc('ui/open-link',{url});}
   async function sendToAssistant(text) {
     const host = window.openai;

@@ -665,6 +665,8 @@ let toastT; function toast(msg) { let t = $('#toast'); if (!t) { t = el('div'); 
 // ───────────────────────── real-time preview engine
 const cv = $('#viewer'), ctx = cv.getContext('2d');
 const slots = new Map(), images = new Map();
+let waitingSince = null;
+let playbackError = '';
 const keyCv = document.createElement('canvas'), keyCtx = keyCv.getContext('2d', { willReadFrequently: true });
 function sizeViewer() {
   if (!P) return;
@@ -674,28 +676,48 @@ function sizeViewer() {
   const wrap = $('#viewerWrap'), aw = wrap.clientWidth - 28, ah = wrap.clientHeight - 28, s = Math.min(aw / w, ah / h);
   for (const e of [cv, $('#renderPlayer')]) { e.style.width = `${Math.floor(w * s)}px`; e.style.height = `${Math.floor(h * s)}px`; }
 }
-function seek(t) { T = Math.max(0, t); if (playing) { playT0 = T; playW0 = performance.now(); } placePlayhead(); }
+function seek(t) { T = Math.max(0, t); waitingSince = null; playbackError = ''; if (playing) { playT0 = T; playW0 = performance.now(); } placePlayhead(); }
 function togglePlay() {
   if (renderView) { const v = $('#renderPlayer'); v.paused ? v.play() : v.pause(); return; }
   if (!P || !P.duration) return;
   playing = !playing; $('#play').textContent = playing ? '❚❚' : '▶';
-  if (playing) { if (T >= P.duration - 0.05) T = 0; playT0 = T; playW0 = performance.now(); }
+  if (playing) {
+    seek(T >= P.duration - 0.05 ? 0 : T);
+    if (remote) for (const slot of slots.values()) if (slot.el.error) slot.src = null;
+    // Start the active media synchronously inside the tap, before mobile browsers revoke user activation.
+    if (remote) tick();
+  }
 }
 function fadeK(c, t) { const lt = t - c.start, d = dur(c); let k = 1; if (c.fadeIn && lt < c.fadeIn) k *= Math.max(0, lt / c.fadeIn); if (c.fadeOut && lt > d - c.fadeOut) k *= Math.max(0, (d - lt) / c.fadeOut); return k; }
 function mediaFor(c, idx) {
   const key = `${c.track}:${idx % 2}`; let s = slots.get(key);
   if (!s) { s = { el: document.createElement(c.kind === 'audio' ? 'audio' : 'video') }; s.el.crossOrigin='anonymous'; s.el.preload = 'auto'; s.el.playsInline = true; slots.set(key, s); }
   const src = urlFor(`/media/${P.id}/${c.asset}`);
-  if (s.src !== src) { s.src = src; s.el.src = src; }
-  s.used = true; return s.el;
+  if (s.src !== src) {
+    s.src = src;
+    if (src) s.el.src = src;
+    else s.el.removeAttribute('src');
+  }
+  s.used = true; return s;
 }
-function syncMedia(m, c, t, active) {
+function syncMedia(slot, c, t, active) {
+  const m = slot.el;
   const want = c.in + clamp(t - c.start, 0, dur(c)) * c.speed;
-  if (!active) { if (!m.paused) m.pause(); if (Math.abs(m.currentTime - c.in) > 0.05 && m.readyState >= 1 && !m.seeking) m.currentTime = c.in; return; } // pre-roll the next clip
+  if (!active) { slot.activeClip = null; if (!m.paused) m.pause(); if (Math.abs(m.currentTime - c.in) > 0.05 && m.readyState >= 1 && !m.seeking) m.currentTime = c.in; return; } // pre-roll the next clip
+  const starting = slot.activeClip !== c.id;
+  slot.activeClip = c.id;
   m.playbackRate = c.speed; m.muted = !!c.muted || !playing; m.volume = clamp((c.volume ?? 1) * fadeK(c, t), 0, 1);
   const drift = Math.abs(m.currentTime - want);
-  if (m.readyState >= 1 && !m.seeking && drift > (playing ? 0.3 : 0.02)) m.currentTime = want;
-  if (playing && m.paused) m.play().catch(() => {}); else if (!playing && !m.paused) m.pause();
+  const atEnd = m.ended && want >= m.duration - 0.05;
+  if (m.readyState >= 1 && !m.seeking && !atEnd && drift > (playing && !starting ? 0.3 : 0.02)) m.currentTime = want;
+  if (playing && m.paused && !slot.playRequest && (!remote || (slot.src && !m.error && !atEnd))) {
+    slot.playRequest = m.play().catch((error) => {
+      if (remote && error.name !== 'AbortError' && slot.used && playing) {
+        playbackError = error.name === 'NotAllowedError' ? 'Tap Play to resume playback' : 'Could not play this source';
+      }
+    }).finally(() => { slot.playRequest = null; });
+  } else if (!playing && !m.paused) m.pause();
+  return atEnd;
 }
 // Draws a clip's picture with its placement, grade, key, opacity and fade — onto the viewer, or onto an effect's input canvas.
 function drawVisual(src, sw0, sh0, c, t, ctx = cv.getContext('2d'), Wc = cv.width, Hc = cv.height, { grade = true, key = true } = {}) {
@@ -876,7 +898,8 @@ function drawEffectClip(c) {
 function tick() {
   if (!P || renderView) return;
   sizeViewer();
-  if (playing) { T = playT0 + (performance.now() - playW0) / 1000; if (T >= P.duration) { T = P.duration; playing = false; $('#play').textContent = '▶'; } placePlayhead(); const sc = $('#scroll'), x = T * pps; if (!autoFit && x > sc.scrollLeft + sc.clientWidth - 40) sc.scrollLeft = x - 60; }
+  const now = performance.now();
+  if (playing) { if (!remote || waitingSince === null) T = playT0 + (now - playW0) / 1000; if (T >= P.duration) { T = P.duration; playing = false; $('#play').textContent = '▶'; } placePlayhead(); const sc = $('#scroll'), x = T * pps; if (!autoFit && x > sc.scrollLeft + sc.clientWidth - 40) sc.scrollLeft = x - 60; }
   ctx.fillStyle = '#000'; ctx.fillRect(0, 0, cv.width, cv.height);
   graphicHits=[];textHits = []; selHit = null; fxApprox = false;
   for (const s of slots.values()) s.used = false;
@@ -885,13 +908,19 @@ function tick() {
   let stalled = false;
   for (const trackClips of previewTracks) {
     const list = trackClips.map(view);
+    const next = remote ? list.findIndex((c) => /^(video|audio)$/.test(c.kind) && c.start > T) : -1;
     list.forEach((c, i) => {
-      const active = T >= c.start && T < end(c) - 0.0005, soon = !active && c.start > T && c.start - T < 3;
+      const active = T >= c.start && T < end(c) - 0.0005, soon = !active && c.start > T && c.start - T < 3 && (!remote || i === next);
       if (c.kind === 'text') { if (active) { ctx.globalAlpha = clamp((c.opacity ?? 1) * fadeK(c, T), 0, 1); const hit = drawText(ctx, c, cv.width, cv.height); ctx.globalAlpha = 1; textHits.push({ id: c.id, ...hit }); if (c.id === sel) drawSelection(hit, c.id); } return; }
       if (c.kind === 'effect') { if (active) drawEffectClip(c); return; }
       if (c.kind === 'image') { if (!active) return; let im = images.get(c.asset); if (!im) { im = new Image(); im.crossOrigin='anonymous'; im.src = urlFor(`/media/${P.id}/${c.asset}`); images.set(c.asset, im); } if (im.complete && im.naturalWidth) { drawVisual(im, im.naturalWidth, im.naturalHeight, c, T); under[c.track] = { src: im, sw: im.naturalWidth, sh: im.naturalHeight, clip: c }; } return; }
       if (!active && !soon) return;
-      const m = mediaFor(c, i); syncMedia(m, c, T, active);
+      const slot = mediaFor(c, i), m = slot.el;
+      const atEnd = syncMedia(slot, c, T, active);
+      if (remote && active) {
+        if (m.error) playbackError = 'Could not load this source';
+        if (!atEnd && (!slot.src || m.readyState < (playing ? 3 : 2) || m.seeking || (playing && m.paused))) stalled = true;
+      }
       if (active && c.kind === 'video') { if (m.readyState >= 2 && !m.seeking) { const a = P.assets[c.asset]; drawVisual(m, a.width, a.height, c, T); under[c.track] = { src: m, sw: a.width, sh: a.height, clip: c }; } else stalled = true; }
     });
   }
@@ -901,7 +930,23 @@ function tick() {
   else if (!stalled) { if (lastGood.width !== cv.width || lastGood.height !== cv.height) { lastGood.width = cv.width; lastGood.height = cv.height; } lastGood.getContext('2d').drawImage(cv, 0, 0); }
   for (const s of slots.values()) if (!s.used && !s.el.paused) s.el.pause();
   for (const m of mattes.values()) if (!m.used && !m.paused) m.pause();
-  if (!drag) { const vm = $('#viewMode'), want = fxApprox ? 'Live preview · cutout effects are approximate while playing — pause, frame_view or render for exact frames' : 'Live preview'; if (vm.textContent !== want && /^Live preview/.test(vm.textContent)) vm.textContent = want; }
+  if (remote) {
+    if (stalled) waitingSince ??= now;
+    else if (waitingSince !== null) { playT0 = T; playW0 = now; waitingSince = null; }
+    if (waitingSince !== null && now - waitingSince > 8000) playbackError ||= 'Preview timed out. Tap Play to retry';
+    if (playbackError && playing) {
+      playing = false;
+      $('#play').textContent = '▶';
+      for (const s of slots.values()) s.el.pause();
+    }
+    if (!stalled && !playbackError && P.duration && Object.keys(under).length && !performance.getEntriesByName('frame-first-preview').length) performance.mark('frame-first-preview');
+  }
+  if (!drag) {
+    const vm = $('#viewMode');
+    const live = fxApprox ? 'Live preview · cutout effects are approximate while playing — pause, frame_view or render for exact frames' : 'Live preview';
+    const status = remote ? playbackError || (stalled ? 'Loading preview…' : live) : live;
+    if (vm.textContent !== status && (remote || /^Live preview/.test(vm.textContent))) vm.textContent = status;
+  }
 }
 const lastGood = document.createElement('canvas');
 function showRender(id) {
