@@ -83,10 +83,10 @@ function setProps(p, c, a) {
 /** Magnetic timeline: clips on the base track (V1) stay packed, trims ripple, nothing leaves a hole. set_project {magnetic:false} turns it off. */
 const isMag = (p, c) => p.magnetic !== false && c.kind !== 'text' && c.kind !== 'effect' && (p.magneticTracks || ['V1']).includes(c.track);
 function repack(p, track) { let t = 0; for (const c of trackClips(p, track)) { c.start = round(t); t += dur(c); } }
-function rippleAfter(p, c, edge, delta) {
+function rippleAfter(p, c, edge, delta, sameTrack = false) {
   if (Math.abs(delta) < EPS) return;
-  for (const o of p.clips) if (o !== c && o.start >= edge - EPS) o.start = Math.max(0, round(o.start + delta));
-  for (const m of p.markers) if (m.t >= edge - EPS) m.t = Math.max(0, round(m.t + delta));
+  for (const o of p.clips) if (o !== c && (!sameTrack || o.track === c.track) && o.start >= edge - EPS) o.start = Math.max(0, round(o.start + delta));
+  if (!sameTrack) for (const m of p.markers) if (m.t >= edge - EPS) m.t = Math.max(0, round(m.t + delta));
 }
 
 function addClip(p, a) {
@@ -356,12 +356,13 @@ export function applyOp(p, a, ctx = {}) {
       // Ripple when the clip is on, or has just left, a magnetic track. Only magnetic tracks are repacked: moving a clip
       // from V1 to V2 must close the hole on V1 without packing the free-form V2.
       const magTrack = (t) => p.magnetic !== false && c.kind !== 'text' && c.kind !== 'effect' && (p.magneticTracks || ['V1']).includes(t);
-      if (a.ripple !== false && (magTrack(c.track) || magTrack(before.track))) {
-        const delta = round(dur(c) - before.dur);
-        if (c.track === before.track && Math.abs(delta) >= EPS) { // trim / extend / speed change: the left edge stays, everything after follows
-          c.start = before.start; rippleAfter(p, c, before.start + before.dur, delta);
-          parts.push(`rippled ${delta > 0 ? '+' : ''}${delta}s`);
-        } else if (c.start !== before.start || c.track !== before.track) { // moved: it drops where it was released, the rest close up
+      const delta = round(dur(c) - before.dur);
+      if (c.track === before.track && Math.abs(delta) >= EPS && a.ripple !== false && (a.ripple === true || a.ripple === 'track' || magTrack(c.track))) {
+        c.start = before.start;
+        rippleAfter(p, c, before.start + before.dur, delta, a.ripple === 'track');
+        parts.push(`rippled ${delta > 0 ? '+' : ''}${delta}s`);
+      } else if (a.ripple !== false && (magTrack(c.track) || magTrack(before.track))) {
+        if (c.start !== before.start || c.track !== before.track) { // moved: it drops where it was released, the rest close up
           if (magTrack(c.track)) repack(p, c.track);
           if (before.track !== c.track && magTrack(before.track)) { repack(p, before.track); parts.push(`closed the gap on ${before.track}`); }
           else parts.push('rippled into place');

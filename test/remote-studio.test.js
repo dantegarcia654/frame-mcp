@@ -278,8 +278,8 @@ test('studio planning skills are discoverable, version-pinned and read-only', as
   assert.deepEqual((await okTool('frame_list_workflows')).structuredContent, workflows);
 });
 
-test('nested studio sends a planning request and commits both magnetic edge drags', {
-  skip: !process.env.FRAME_PLAYWRIGHT, timeout: 45000,
+test('nested studio plays media and supports desktop and mobile editing', {
+  skip: !process.env.FRAME_PLAYWRIGHT, timeout: 60000,
 }, async t => {
   const { chromium } = await import(process.env.FRAME_PLAYWRIGHT);
   const id = (await okTool('frame_create_project', { name: 'Nested frame fixture' })).structuredContent.project_id;
@@ -312,7 +312,11 @@ test('nested studio sends a planning request and commits both magnetic edge drag
     const drafts = [];
     const edits = [];
     await page.exposeFunction('frameHostRpc', async ({ method, params }) => {
-      if (method === 'ui/initialize') return {};
+      if (method === 'ui/initialize') {
+        assert.deepEqual(params.appCapabilities.availableDisplayModes, ['inline', 'fullscreen']);
+        return { hostContext: { displayMode: 'inline', availableDisplayModes: ['inline', 'fullscreen'] } };
+      }
+      if (method === 'ui/request-display-mode') return { mode: params.mode };
       if (method === 'ui/message') { drafts.push(params); return {}; }
       if (method === 'tools/call') {
         const result = await tool(params.name, params.arguments);
@@ -424,6 +428,65 @@ test('nested studio sends a planning request and commits both magnetic edge drag
         await new Promise(resolve => requestAnimationFrame(resolve));
       }
     });
+
+    // Exercise native touch capture and the compact controls against the shared engine.
+    await page.setViewportSize({ width: 430, height: 932 });
+    assert.equal(await viewer.evaluate(canvas => {
+      const edge = canvas.getBoundingClientRect();
+      const controls = document.querySelector('#phoneEditor').getBoundingClientRect();
+      return edge.left >= 0 && edge.right <= innerWidth && controls.right <= innerWidth;
+    }), true, 'the player and controls fit the mobile viewport');
+    await embedded.getByRole('button', { name: 'Full screen', exact: true }).tap();
+    await embedded.getByRole('button', { name: 'Exit full screen' }).waitFor();
+    await embedded.getByRole('button', { name: 'Exit full screen' }).tap();
+    await embedded.getByRole('button', { name: 'Full screen', exact: true }).waitFor();
+    await embedded.locator('#play').tap();
+    const phoneClip = embedded.locator(`.clip[data-id="${first.id}"]`);
+    await phoneClip.tap();
+    const edge = await phoneClip.locator('.h.r').boundingBox();
+    const width = await phoneClip.evaluate(clip => Number.parseFloat(clip.style.width));
+    const cdp = await page.context().newCDPSession(page);
+    const x = edge.x + edge.width / 2, y = edge.y + edge.height / 2;
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + width * .5, y }] });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    const trim = await waitForPhoneEdit(3);
+    assert.equal(trim.clips.find(c => c.id === second.id).start, 1.5);
+    assert.equal(trim.clips.find(c => c.id === caption.id).start, 1.5);
+
+    await embedded.getByRole('button', { name: 'Slip', exact: true }).tap();
+    await setPhoneRange('#phoneSource', .2);
+    const slip = (await waitForPhoneEdit(4)).clips.find(c => c.id === first.id);
+    assert.deepEqual([slip.start, slip.in, slip.out], [0, .2, 1.7]);
+    await setPhoneRange('#phonePosition', .25);
+    assert.equal((await waitForPhoneEdit(5)).clips.find(c => c.id === first.id).x, .25);
+    await setPhoneRange('#phoneScale', 1.5);
+    assert.equal((await waitForPhoneEdit(6)).clips.find(c => c.id === first.id).scale, 1.5);
+    await setPhoneRange('#phoneScrub', .5);
+    await embedded.getByRole('button', { name: 'Split', exact: true }).tap();
+    assert.equal((await waitForPhoneEdit(7)).clips.length, 4);
+    await embedded.getByRole('button', { name: 'Delete', exact: true }).tap();
+    const removed = await waitForPhoneEdit(8);
+    assert.equal(removed.clips.length, 3);
+    assert.equal(removed.clips.find(c => c.id === second.id).start, 1);
+    assert.equal(removed.clips.find(c => c.id === caption.id).start, 1);
+    assert.equal(await viewer.getAttribute('data-playback-test'), 'mounted');
+
+    async function waitForPhoneEdit(count) {
+      for (let attempt = 0; edits.length < count && attempt < 50; attempt++) await new Promise(resolve => setTimeout(resolve, 100));
+      assert.equal(edits.length, count);
+      assert.ok(!edits.at(-1).isError, edits.at(-1).content?.[0]?.text);
+      return edits.at(-1)._meta.editor;
+    }
+
+    async function setPhoneRange(selector, value) {
+      const input = embedded.locator(selector);
+      await input.evaluate((el, value) => {
+        el.value = value;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      }, value);
+    }
   } finally {
     await browser.close();
   }

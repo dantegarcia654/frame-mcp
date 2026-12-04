@@ -1,0 +1,51 @@
+#phoneEditor, #phoneFull { display: none; }
+
+@media (max-width: 600px), (max-width: 900px) and (max-height: 560px) and (pointer: coarse) {
+  html, body { min-height: 0; height: 100%; }
+  #app { height: 100dvh; min-height: 560px; grid-template-rows: 52px minmax(0, 1fr) auto; grid-template-columns: minmax(0, 1fr); }
+  #app > header { height: auto; flex-wrap: nowrap; padding: 0 14px; gap: 9px; }
+  #app > header > :is(#status, .chk, #addText, #changes, #redo, #pause, #render, #workflowControls) { display: none; }
+  #app > header .logo svg { display: none; }
+  #app > header .logo { font-size: 14px; letter-spacing: .15em; }
+  #app > header #projects { max-width: min(38vw, 170px); min-width: 0; flex: 1; text-overflow: ellipsis; }
+  #app > header button, #app > header select { min-height: 40px; }
+  #phoneFull:not([hidden]) { display: block; white-space: nowrap; }
+  #app > main, #stage { grid-template-columns: minmax(0, 1fr); }
+  #app :is(#left, #right, #inspector, #canvasTools, #workflowControls) { display: none; }
+  #viewerWrap { background: #080808; padding: 14px; }
+  #viewer { pointer-events: none; }
+  #transport { min-height: 48px; padding: 2px 14px; gap: 8px; }
+  #play { min-width: 44px; min-height: 44px; font-size: 17px; }
+  #viewMode, #connectionNote { font-size: 10px; text-align: right; }
+  #timeline #tlbar { display: none; }
+  #timeline #tlbody { flex: none; grid-template-columns: 60px minmax(0, 1fr); max-height: 162px; overflow: auto; overscroll-behavior: contain; }
+  #timeline #heads { width: auto; min-height: 100%; }
+  #timeline #heads div { padding: 0 3px; font: 10px/1.1 -apple-system, sans-serif; color: #d0d0d0; }
+  #timeline #scroll { scrollbar-width: none; touch-action: pan-x pan-y; }
+  #timeline #ruler { touch-action: none; }
+  #timeline .lane { border-bottom-color: #333; }
+  #timeline .clip { border-color: #707070; border-radius: 4px; }
+  #timeline .clip.sel { border-color: #fff; box-shadow: inset 0 0 0 1px #fff; }
+  #timeline .clip .lb { font-size: 11px; }
+  #timeline .clip .h { display: none; }
+  #timeline .clip.sel .h { display: block; width: min(42%, 30px); touch-action: none; background: none; }
+  #timeline .clip.sel .h::after { content: ''; position: absolute; top: 24%; bottom: 24%; width: 3px; background: white; border-radius: 2px; }
+  #timeline .clip.sel .h.l::after { left: 4px; }
+  #timeline .clip.sel .h.r::after { right: 4px; }
+  #timeline .clip.text.sel .h::after { background: #111; }
+  #phoneEditor { display: grid; gap: 4px; padding: 0 14px max(10px, env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: #141414; }
+  #phoneScrubLabel { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  #phoneEditor input[type="range"] { width: 100%; min-width: 0; height: 32px; margin: 0; accent-color: #fff; touch-action: none; }
+  .phoneActions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .phoneActions button { min-height: 44px; font-size: 13px; border-color: #555; }
+  .phoneActions button[aria-expanded="true"] { background: #fff; color: #111; }
+  .phoneAdjust { display: grid; grid-template-columns: 65px minmax(0, 1fr) 64px; align-items: center; gap: 7px; min-height: 32px; font-size: 12px; }
+  .phoneAdjust[hidden] { display: none; }
+  .phoneAdjust > :last-child { justify-self: end; font-variant-numeric: tabular-nums; }
+  #phoneAxis { min-height: 36px; min-width: 44px; }
+  #phoneEditor :disabled { opacity: .44; }
+}
+
+@media (max-width: 600px) and (max-height: 559px), (max-width: 900px) and (pointer: coarse) and (max-height: 559px) {
+  body { overflow-y: auto; }
+}

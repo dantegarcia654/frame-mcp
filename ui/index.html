@@ -6,6 +6,7 @@
 <title>Frame</title>
 <link rel="icon" href="/favicon.svg">
 <link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/mobile.css">
 </head>
 <body>
 <div id="app">
@@ -20,6 +21,7 @@
     <button id="redo" title="Redo (⇧⌘Z)">Redo</button>
     <button id="pause" class="solid" title="Stop Claude before its next step">Pause Claude</button>
     <button id="render" title="Render the timeline to MP4">Render</button>
+    <button id="phoneFull" type="button" hidden>Full screen</button>
   </header>
 
   <main>
@@ -81,6 +83,17 @@
     <div id="tlbody">
       <div id="heads"></div>
       <div id="scroll"><div id="lanes"><div id="ruler"></div><div id="rows"></div><div id="playhead"></div><div id="markers"></div></div></div>
+    </div>
+    <div id="phoneEditor" aria-label="Clip controls">
+      <label id="phoneScrubLabel" for="phoneScrub">Timeline position</label><input id="phoneScrub" type="range" min="0" max="0" step="any" value="0">
+      <div class="phoneActions">
+        <button type="button" id="phoneSplit" disabled>Split</button>
+        <button type="button" id="phoneDelete" disabled>Delete</button>
+        <button type="button" id="phoneSlip" aria-expanded="false" aria-controls="phoneSlipRow" disabled>Slip</button>
+      </div>
+      <div id="phoneSlipRow" class="phoneAdjust" hidden><label for="phoneSource">Source</label><input type="range" id="phoneSource" min="0" step="any"><output id="phoneSourceValue" for="phoneSource"></output></div>
+      <div class="phoneAdjust"><label for="phonePosition">Position</label><input type="range" id="phonePosition" min="-1.5" max="1.5" step="0.001" value="0" disabled><button id="phoneAxis" type="button" aria-label="Position axis: horizontal" disabled>X</button></div>
+      <div class="phoneAdjust"><label for="phoneScale">Scale</label><input type="range" id="phoneScale" min="0.1" max="4" step="0.01" value="1" disabled><output id="phoneScaleValue" for="phoneScale">100%</output></div>
     </div>
   </footer>
 </div>

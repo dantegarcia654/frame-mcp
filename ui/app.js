@@ -9,6 +9,8 @@ import { EFFECTS, drawEffect, trackAt, placeRect, mapBox, effectTime } from './e
 const remote = window.FRAME_REMOTE;
 const urlFor = path => remote ? remote.url(path) : path;
 const $ = (s) => document.querySelector(s);
+const phoneLayout = matchMedia('(max-width: 600px), (max-width: 900px) and (max-height: 560px) and (pointer: coarse)');
+const r3 = (n) => Math.round(n * 1000) / 1000;
 const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; };
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const tc = (t) => { t = Math.max(0, t || 0); const m = Math.floor(t / 60); return `${String(m).padStart(2, '0')}:${(t - m * 60).toFixed(2).padStart(5, '0')}`; };
@@ -16,8 +18,8 @@ const clamp = (n, a, b) => Math.min(b, Math.max(a, n));
 const dur = (c) => (c.out - c.in) / (c.speed || 1);
 const end = (c) => c.start + dur(c);
 let activePromptControl=null;
-function post(body){
-  if(remote)return remote.post(body).catch(e=>{toast(e.message);return {error:e.message};});
+function post(body, expectedRev){
+  if(remote)return remote.post(body, expectedRev).catch(e=>{toast(e.message);return {error:e.message};});
   const job=activePromptControl;
   const payload={...body,...(job?{prompt_job:{id:job.id,client:job.client}}:{})};
   if(new URLSearchParams(location.search).has('automation_check'))payload.test_context='automated-ui-check';
@@ -54,6 +56,7 @@ function onState(m) {
   if (!P) { $('#empty').hidden = false; return; }
   document.title = `${P.name} — Frame`;
   if (sel && !P.clips.some((c) => c.id === sel)) sel = null;
+  if (phoneLayout.matches && T > P.duration) seek(P.duration);
   const order = t => (t[0] === 'A' ? -1 : t[0] === 'T' ? 1000 : 0) + Number(t.slice(1));
   const byTrack = new Map(P.tracks.map(track => [track, []]));
   for (const c of P.clips) byTrack.get(c.track)?.push(c);
@@ -66,6 +69,7 @@ function onState(m) {
   }
   if (!textEditor) renderInspector();
   renderStatus(); rasterizeTexts();
+  updatePhoneTools();
   if (m.focus) focus(m.focus);
   if (m.focuses) for (const f of m.focuses) focus(f);
   if (m.rendered) showRender(m.rendered);
@@ -97,6 +101,7 @@ function onProjectDelta(m) {
     processPromptJobs(m.promptJobs);
   }
   renderStatus();
+  updatePhoneTools();
 }
 
 function renderProjects(list) {
@@ -310,15 +315,20 @@ composer.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventD
 
 // ───────────────────────── timeline
 const expandedGraphicGroups = new Set();
-const laneH = (t) => (P?.clips.some(c => c.track === t && c.effect?.type === 'live_graphic') ? 40 : t[0] === 'V' ? 50 : t[0] === 'T' ? 26 : 38);
+const laneH = (t) => phoneLayout.matches ? (t === 'V1' ? 50 : 38) : (P?.clips.some(c => c.track === t && c.effect?.type === 'live_graphic') ? 40 : t[0] === 'V' ? 50 : t[0] === 'T' ? 26 : 38);
+const phoneRipple = (c) => c.track === 'V1' ? true : 'track';
+function trimRipple(c) {
+  if (drag?.phone) return phoneRipple(c);
+  if (P.magnetic !== false && (P.magneticTracks || ['V1']).includes(c.track) && !['text', 'effect'].includes(c.kind)) return true;
+}
 const view = c => {
- if(drag){if(drag.id===c.id)return {...c,...drag.cur,...(['l','r'].includes(drag.mode)&&P.magnetic!==false&&(P.magneticTracks||['V1']).includes(c.track)?{start:c.start}:{})};
+ if(drag){if(drag.id===c.id)return {...c,...drag.cur,...(['l','r'].includes(drag.mode)&&trimRipple(c)?{start:c.start}:{})};
   const raw=P.clips.find(x=>x.id===drag.id);
-  if(raw&&['l','r'].includes(drag.mode)&&P.magnetic!==false&&(P.magneticTracks||['V1']).includes(raw.track)&&c.start>=end(raw)-.002){const changed={...raw,...drag.cur};return {...c,start:Math.max(0,c.start+dur(changed)-dur(raw))};}
+  if(raw&&['l','r'].includes(drag.mode)&&c.start>=end(raw)-.001){const ripple=trimRipple(raw);if(ripple===true||(ripple==='track'&&raw.track===c.track)){const changed={...raw,...drag.cur};return {...c,start:Math.max(0,c.start+dur(changed)-dur(raw))};}}
  }
  return textDrag&&textDrag.c.id===c.id?textDrag.c:c;
 }; // a caption being dragged in the preview keeps its live position
-function fitPps() { const w = $('#scroll').clientWidth - 30; return clamp(w / Math.max(P?.duration || 0, 8), 4, 400); }
+function fitPps() { const w = $('#scroll').clientWidth - 30; return clamp(w / Math.max(P?.duration || 0, 8), phoneLayout.matches ? 44 : 4, 400); }
 function renderTimeline() {
   if (autoFit) pps = fitPps();
   const total = Math.max(P.duration, 8) + 4;
@@ -331,10 +341,14 @@ function renderTimeline() {
   for (let t = 0; t <= total; t += step) { const i = el('i', '', tc(t).replace(/\.00$/, '')); i.style.left = `${t * pps}px`; ruler.append(i); }
   // lanes
   const heads = $('#heads'), rows = $('#rows'); heads.innerHTML = ''; rows.innerHTML = '';
-  for (const item of timelineRows(P,expandedGraphicGroups)) {
+  const rowsToShow = phoneLayout.matches
+    ? P.tracks.filter(t => t === 'V1' || t === 'A1' || P.clips.some(c => c.track === t)).map(track => ({kind: 'track', track}))
+    : timelineRows(P,expandedGraphicGroups);
+  for (const item of rowsToShow) {
     if(item.kind === 'track') {
       const t=item.track;
-      const h = el('div', '', esc(P.trackLabels?.[t] || ({V1:'Footage',T1:'Captions',A1:'Audio'}[t]) || t)); h.title = `${t} · ${P.trackLabels?.[t] || t}`; h.style.height = `${laneH(t)}px`; heads.append(h);
+      const trackName = ({V1: phoneLayout.matches ? 'Video' : 'Footage', T1:'Captions', A1:'Audio'}[t]);
+      const h = el('div', '', esc(P.trackLabels?.[t] || trackName || t)); h.title = `${t} · ${P.trackLabels?.[t] || t}`; h.style.height = `${laneH(t)}px`; heads.append(h);
       const lane = el('div', 'lane'); lane.style.height = `${laneH(t)}px`; lane.dataset.track = t; rows.append(lane);
       for (const raw of P.clips.filter((c) => c.track === t)) lane.append(clipEl(raw, laneH(t)));
     } else {
@@ -381,7 +395,7 @@ function clipEl(raw, h) {
   if (c.kind === 'text') d.append(el('span', 'lb', esc(c.text.content)));
   else if (c.kind === 'effect') {
     const fx = EFFECTS[c.effect?.type];
-    if (c.effect?.type === 'live_graphic') {
+    if (c.effect?.type === 'live_graphic' && !phoneLayout.matches) {
       const strip = document.createElement('canvas'); strip.width = Math.min(2400, Math.ceil(w)); strip.height = h - 6;
       const g = strip.getContext('2d'), tileW = (h - 6) * P.width / P.height;
       const count = Math.ceil(strip.width / tileW);
@@ -416,8 +430,8 @@ function clipEl(raw, h) {
     if (fx.length) d.append(el('span', 'fx', fx.join(' ')));
   }
   const left=el('div','h l'),right=el('div','h r');left.setAttribute('aria-label','Trim or extend start');right.setAttribute('aria-label','Trim or extend end');d.append(left,right);
-  d.onmousedown = (e) => startDrag(e, raw);
-  if (raw.kind === 'text') d.ondblclick = (e) => { e.stopPropagation(); select(raw.id); if (T < raw.start || T >= end(raw)) seek(raw.start + Math.min(0.2, dur(raw) / 2)); if (renderView) showRender(null); tick(); openTextEditor(raw.id); }; // draw now so the caption's box is known, and take the keyboard at once
+  d.onmousedown = (e) => { if (!phoneLayout.matches) startDrag(e, raw); };
+  if (raw.kind === 'text') d.ondblclick = (e) => { if (phoneLayout.matches) return; e.stopPropagation(); select(raw.id); if (T < raw.start || T >= end(raw)) seek(raw.start + Math.min(0.2, dur(raw) / 2)); if (renderView) showRender(null); tick(); openTextEditor(raw.id); }; // draw now so the caption's box is known, and take the keyboard at once
   return d;
 }
 async function drawWave(cv, c, a) {
@@ -434,8 +448,8 @@ async function drawWave(cv, c, a) {
     g.fillRect(x, (cv.height - hh) / (c.kind === 'audio' ? 2 : 1), 1, hh);
   }
 }
-function placePlayhead() { $('#playhead').style.left = `${T * pps}px`; $('#tc').textContent = tc(T); }
-function select(id) { sel = id; document.querySelectorAll('.clip').forEach((d) => d.classList.toggle('sel', d.dataset.id === id)); renderInspector(); renderCanvasTools(); }
+function placePlayhead() { $('#playhead').style.left = `${T * pps}px`; $('#tc').textContent = tc(T); if (phoneLayout.matches) { phoneScrub.value = T; updatePhoneSplit(); } }
+function select(id) { sel = id; document.querySelectorAll('.clip').forEach((d) => d.classList.toggle('sel', d.dataset.id === id)); renderInspector(); renderCanvasTools(); updatePhoneTools(); }
 
 // manual editing: move / trim
 function startDrag(e, raw) {
@@ -487,7 +501,7 @@ function startDrag(e, raw) {
   addEventListener('mousemove', move); addEventListener('mouseup', up);
 }
 $('#lanes').onmousedown = (e) => {
-  if (e.target.closest('.clip')) return;
+  if (phoneLayout.matches || e.target.closest('.clip')) return;
   if (renderView) showRender(null);
   const scrub = (ev) => { const r = $('#lanes').getBoundingClientRect(); seek(Math.max(0, (ev.clientX - r.left) / pps)); };
   scrub(e); if (!e.target.closest('#ruler')) select(null);
@@ -501,6 +515,7 @@ addEventListener('resize', () => { if (P) renderTimeline(); sizeViewer(); });
 // Claude's cursor: fly to whatever it just changed.
 const roleCursors = new Map();
 function focus(f) {
+  if (phoneLayout.matches) return;
   const role = f.agent || 'Codex';
   let record = roleCursors.get(role);
   if (!record) { const cur = $('#cursor').cloneNode(true); cur.removeAttribute('id'); cur.classList.add('editCursor'); document.body.append(cur); record = { cur, timer:null }; roleCursors.set(role, record); }
@@ -643,6 +658,163 @@ $('#addText').onclick = addTextAtPlayhead;
 function splitSel() { const c = P.clips.find((x) => x.id === sel) || P.clips.find((x) => x.track === 'V1' && T > x.start && T < end(x)); if (c && T > c.start && T < end(c)) post({ action: 'ops', ops: [{ op: 'split_clip', id: c.id, at: Math.round(T * 1000) / 1000 }] }); }
 function delSel(ripple) { if (sel) post({ action: 'ops', ops: [{ op: 'delete_clip', id: sel, ripple }] }); }
 
+// The phone uses native sliders and pointer capture on the stable lanes element.
+const phoneScrub = $('#phoneScrub'), phoneSource = $('#phoneSource');
+const phonePosition = $('#phonePosition'), phoneScale = $('#phoneScale');
+let positionAxis = 'x', slipOpen = false, phoneGesture = null, phonePending = false;
+const selectedClip = () => P?.clips.find(c => c.id === sel);
+function phoneSplitTarget() {
+  const at = r3(T), picked = selectedClip();
+  const contains = (clip) => at > clip.start + .001 && at < end(clip) - .001;
+  return picked && contains(picked) ? picked : P?.clips.find(c => c.track === 'V1' && contains(c));
+}
+function updatePhoneSplit() {
+  $('#phoneSplit').disabled = phonePending || !phoneSplitTarget();
+}
+function updatePhoneTools() {
+  if (!phoneLayout.matches) return;
+  const clip = selectedClip();
+  const slipRoom = Math.max(0, (P?.assets[clip?.asset]?.duration ?? 0) - (clip ? clip.out - clip.in : 0));
+  const canSlip = !!clip && ['video', 'audio'].includes(clip.kind) && slipRoom > .001;
+  const canFrame = !!clip && ['video', 'image'].includes(clip.kind);
+  if (!canSlip) slipOpen = false;
+  $('#phoneDelete').disabled = !clip || phonePending;
+  $('#phoneSlip').disabled = !canSlip || phonePending;
+  $('#phoneSlip').setAttribute('aria-expanded', String(slipOpen));
+  $('#phoneSlipRow').hidden = !slipOpen;
+  phoneSource.disabled = !canSlip || phonePending;
+  phonePosition.disabled = phoneScale.disabled = $('#phoneAxis').disabled = !canFrame || phonePending;
+  phoneScrub.disabled = !P?.duration;
+  phoneScrub.max = P?.duration || 0;
+  phoneScrub.value = T;
+  updatePhoneSplit();
+  if (phoneGesture || phonePending) return;
+  phoneSource.max = r3(slipRoom);
+  phoneSource.value = canSlip ? clip.in : 0;
+  phonePosition.value = canFrame ? clip[positionAxis] ?? 0 : 0;
+  phoneScale.value = canFrame ? clip.scale ?? 1 : 1;
+  $('#phoneSourceValue').value = tc(Number(phoneSource.value));
+  $('#phoneScaleValue').value = `${Math.round(Number(phoneScale.value) * 100)}%`;
+}
+function revealPhoneTime() {
+  const scroll = $('#scroll'), x = T * pps;
+  if (x < scroll.scrollLeft || x > scroll.scrollLeft + scroll.clientWidth - 20) scroll.scrollLeft = x - scroll.clientWidth / 2;
+}
+function pausePhone() {
+  if (renderView) showRender(null);
+  if (playing) togglePlay();
+}
+function phoneEdit(op, gesture) {
+  if (phonePending) return;
+  if (gesture && (gesture.project !== P.id || gesture.version !== (remote?.revision?.() ?? P.version))) {
+    drag = null; renderTimeline(); updatePhoneTools(); toast('Timeline changed. Try the edit again.'); return;
+  }
+  const project = P.id;
+  phonePending = true;
+  updatePhoneTools();
+  post({ action: 'ops', project, ops: [op] }, remote?.revision?.()).catch(() => toast('Could not save the edit. Try again.')).finally(() => {
+    phonePending = false; drag = null;
+    if (P?.id === project) renderTimeline();
+    updatePhoneTools();
+  });
+}
+$('#phoneSplit').onclick = () => { const clip = phoneSplitTarget(); if (clip) { pausePhone(); phoneEdit({op: 'split_clip', id: clip.id, at: r3(T)}); } };
+$('#phoneDelete').onclick = () => { const clip = selectedClip(); if (clip) { pausePhone(); phoneEdit({op: 'delete_clip', id: clip.id, ripple: phoneRipple(clip)}); } };
+$('#phoneSlip').onclick = () => { slipOpen = !slipOpen; updatePhoneTools(); };
+$('#phoneAxis').onclick = (event) => {
+  positionAxis = positionAxis === 'x' ? 'y' : 'x';
+  event.currentTarget.textContent = positionAxis.toUpperCase();
+  event.currentTarget.setAttribute('aria-label', `Position axis: ${positionAxis === 'x' ? 'horizontal' : 'vertical'}`);
+  updatePhoneTools();
+};
+phoneScrub.oninput = () => { pausePhone(); seek(Number(phoneScrub.value)); revealPhoneTime(); };
+const beginPhoneGesture = (clip, target) => ({clip, target, project: P.id, version: remote?.revision?.() ?? P.version});
+function cancelPhoneGesture() {
+  phoneGesture = null; drag = null;
+  if (P) renderTimeline();
+  updatePhoneTools();
+}
+for (const control of [phoneSource, phonePosition, phoneScale]) {
+  control.oninput = () => {
+    const clip = phoneGesture?.clip || selectedClip();
+    if (!clip || phonePending) return;
+    phoneGesture ||= beginPhoneGesture(clip, control);
+    if (phoneGesture.target !== control) return;
+    pausePhone();
+    if (T < clip.start || T >= end(clip)) seek(clip.start + Math.min(.02, dur(clip) / 2));
+    const value = r3(Number(control.value));
+    const cur = control === phoneSource ? {in: value, out: r3(value + clip.out - clip.in)} : {[control === phoneScale ? 'scale' : positionAxis]: value};
+    drag = {id: clip.id, cur};
+    $('#phoneSourceValue').value = tc(Number(phoneSource.value));
+    $('#phoneScaleValue').value = `${Math.round(Number(phoneScale.value) * 100)}%`;
+  };
+  control.onchange = () => {
+    if (phoneGesture?.target !== control || !drag) return;
+    const gesture = phoneGesture, {id, cur} = drag;
+    phoneGesture = null;
+    phoneEdit(control === phoneSource ? {op: 'slip_clip', id, in: cur.in} : {op: 'update_clip', id, ...cur}, gesture);
+  };
+  control.onpointercancel = () => { if (phoneGesture?.target === control) cancelPhoneGesture(); };
+}
+
+const phoneLanes = $('#lanes');
+const phoneTimeAt = (event) => clamp((event.clientX - phoneLanes.getBoundingClientRect().left) / pps, 0, P.duration);
+phoneLanes.onclick = (event) => {
+  if (!phoneLayout.matches || !P || phoneGesture || phonePending || event.target.closest('.h, #ruler')) return;
+  const clip = P.clips.find(c => c.id === event.target.closest('.clip')?.dataset.id);
+  pausePhone();
+  seek(clip ? clamp(phoneTimeAt(event), clip.start, end(clip) - .001) : phoneTimeAt(event));
+  if (sel !== clip?.id) slipOpen = false;
+  select(clip?.id ?? null);
+};
+phoneLanes.onpointerdown = (event) => {
+  if (!phoneLayout.matches || !P || phoneGesture || phonePending || !event.isPrimary || event.button !== 0) return;
+  const handle = event.target.closest('.h');
+  const clip = selectedClip(), ruler = event.target.closest('#ruler');
+  if (!ruler && (!handle || !clip || handle.parentElement.dataset.id !== clip.id)) return;
+  event.preventDefault(); pausePhone();
+  phoneGesture = {...beginPhoneGesture(clip, phoneLanes), pointer: event.pointerId, x: event.clientX, time: T, edge: handle?.classList.contains('l') ? 'l' : 'r', ruler};
+  phoneLanes.setPointerCapture(event.pointerId);
+  if (ruler) seek(phoneTimeAt(event));
+};
+phoneLanes.onpointermove = (event) => {
+  const gesture = phoneGesture;
+  if (gesture?.pointer !== event.pointerId) return;
+  if (gesture.ruler) { seek(phoneTimeAt(event)); return; }
+  const {clip, edge} = gesture;
+  const dx = event.clientX - gesture.x;
+  if (!drag && Math.abs(dx) < 3) return;
+  const original = edge === 'l' ? clip.start : end(clip);
+  const target = original + dx / pps;
+  const candidates = [gesture.time, ...P.clips.filter(c => c.id !== clip.id && c.track === clip.track).flatMap(c => [c.start, end(c)])];
+  const snapped = candidates.reduce((nearest, time) => Math.abs(time - target) < Math.abs(nearest - target) ? time : nearest, Infinity);
+  const delta = (Math.abs(snapped - target) * pps < 7 ? snapped : Math.round(target * P.fps) / P.fps) - original;
+  const speed = clip.speed || 1, min = Math.min(clip.out - clip.in, Math.max(.04, speed / P.fps));
+  const fixed = ['text', 'image', 'effect'].includes(clip.kind);
+  const cur = fixed
+    ? {out: r3(Math.max(clip.in + min, clip.out + (edge === 'l' ? -1 : 1) * delta * speed))}
+    : edge === 'l' ? {in: r3(clamp(clip.in + delta * speed, 0, clip.out - min))}
+      : {out: r3(clamp(clip.out + delta * speed, clip.in + min, P.assets[clip.asset]?.duration ?? clip.out))};
+  drag = {id: clip.id, cur, mode: edge, phone: true};
+  renderTimeline();
+  if (edge === 'l') seek(clip.start);
+  else seek(Math.max(clip.start, end(view(clip)) - 1 / P.fps));
+};
+phoneLanes.onpointerup = (event) => {
+  const gesture = phoneGesture;
+  if (gesture?.pointer !== event.pointerId) return;
+  phoneGesture = null;
+  if (gesture.ruler || !drag) return;
+  const {clip} = gesture, {cur} = drag;
+  const changed = Object.entries(cur).some(([key, value]) => value !== clip[key]);
+  if (!changed) { cancelPhoneGesture(); return; }
+  phoneEdit({op: 'update_clip', id: clip.id, ...cur, ripple: phoneRipple(clip)}, gesture);
+};
+phoneLanes.onpointercancel = (event) => { if (phoneGesture?.pointer === event.pointerId) cancelPhoneGesture(); };
+phoneLanes.onlostpointercapture = phoneLanes.onpointercancel;
+phoneLayout.addEventListener('change', () => { cancelPhoneGesture(); updatePhoneTools(); });
+updatePhoneTools();
+
 // ───────────────────────── header actions + keys
 $('#pause').onclick = () => P && post({ action: P.paused ? 'resume' : 'pause' });
 $('#undo').onclick = () => post({ action: 'undo' }); $('#redo').onclick = () => post({ action: 'redo' });
@@ -683,9 +855,9 @@ function togglePlay() {
   playing = !playing; $('#play').textContent = playing ? '❚❚' : '▶';
   if (playing) {
     seek(T >= P.duration - 0.05 ? 0 : T);
-    if (remote) for (const slot of slots.values()) if (slot.el.error) slot.src = null;
+    if (remote || phoneLayout.matches) for (const slot of slots.values()) if (slot.el.error) slot.src = null;
     // Start the active media synchronously inside the tap, before mobile browsers revoke user activation.
-    if (remote) tick();
+    if (remote || phoneLayout.matches) tick();
   }
 }
 function fadeK(c, t) { const lt = t - c.start, d = dur(c); let k = 1; if (c.fadeIn && lt < c.fadeIn) k *= Math.max(0, lt / c.fadeIn); if (c.fadeOut && lt > d - c.fadeOut) k *= Math.max(0, (d - lt) / c.fadeOut); return k; }
@@ -709,10 +881,12 @@ function syncMedia(slot, c, t, active) {
   m.playbackRate = c.speed; m.muted = !!c.muted || !playing; m.volume = clamp((c.volume ?? 1) * fadeK(c, t), 0, 1);
   const drift = Math.abs(m.currentTime - want);
   const atEnd = m.ended && want >= m.duration - 0.05;
-  if (m.readyState >= 1 && !m.seeking && !atEnd && drift > (playing && !starting ? 0.3 : 0.02)) m.currentTime = want;
-  if (playing && m.paused && !slot.playRequest && (!remote || (slot.src && !m.error && !atEnd))) {
+  const managed = remote || phoneLayout.matches;
+  const tolerance = playing && !starting ? (phoneLayout.matches ? .15 : .3) : .02;
+  if (m.readyState >= 1 && !m.seeking && !atEnd && drift > tolerance) m.currentTime = want;
+  if (playing && m.paused && !slot.playRequest && (!managed || (slot.src && !m.error && !atEnd))) {
     slot.playRequest = m.play().catch((error) => {
-      if (remote && error.name !== 'AbortError' && slot.used && playing) {
+      if (managed && error.name !== 'AbortError' && slot.used && slot.activeClip === c.id && playing) {
         playbackError = error.name === 'NotAllowedError' ? 'Tap Play to resume playback' : 'Could not play this source';
       }
     }).finally(() => { slot.playRequest = null; });
@@ -899,7 +1073,8 @@ function tick() {
   if (!P || renderView) return;
   sizeViewer();
   const now = performance.now();
-  if (playing) { if (!remote || waitingSince === null) T = playT0 + (now - playW0) / 1000; if (T >= P.duration) { T = P.duration; playing = false; $('#play').textContent = '▶'; } placePlayhead(); const sc = $('#scroll'), x = T * pps; if (!autoFit && x > sc.scrollLeft + sc.clientWidth - 40) sc.scrollLeft = x - 60; }
+  const managed = remote || phoneLayout.matches;
+  if (playing) { if (!managed || waitingSince === null) T = playT0 + (now - playW0) / 1000; if (T >= P.duration) { T = P.duration; playing = false; $('#play').textContent = '▶'; } placePlayhead(); if (phoneLayout.matches) revealPhoneTime(); else { const sc = $('#scroll'), x = T * pps; if (!autoFit && x > sc.scrollLeft + sc.clientWidth - 40) sc.scrollLeft = x - 60; } }
   ctx.fillStyle = '#000'; ctx.fillRect(0, 0, cv.width, cv.height);
   graphicHits=[];textHits = []; selHit = null; fxApprox = false;
   for (const s of slots.values()) s.used = false;
@@ -908,16 +1083,16 @@ function tick() {
   let stalled = false;
   for (const trackClips of previewTracks) {
     const list = trackClips.map(view);
-    const next = remote ? list.findIndex((c) => /^(video|audio)$/.test(c.kind) && c.start > T) : -1;
+    const next = managed ? list.findIndex((c) => /^(video|audio)$/.test(c.kind) && c.start > T) : -1;
     list.forEach((c, i) => {
-      const active = T >= c.start && T < end(c) - 0.0005, soon = !active && c.start > T && c.start - T < 3 && (!remote || i === next);
+      const active = T >= c.start && T < end(c) - 0.0005, soon = !active && c.start > T && c.start - T < 3 && (!managed || i === next);
       if (c.kind === 'text') { if (active) { ctx.globalAlpha = clamp((c.opacity ?? 1) * fadeK(c, T), 0, 1); const hit = drawText(ctx, c, cv.width, cv.height); ctx.globalAlpha = 1; textHits.push({ id: c.id, ...hit }); if (c.id === sel) drawSelection(hit, c.id); } return; }
       if (c.kind === 'effect') { if (active) drawEffectClip(c); return; }
       if (c.kind === 'image') { if (!active) return; let im = images.get(c.asset); if (!im) { im = new Image(); im.crossOrigin='anonymous'; im.src = urlFor(`/media/${P.id}/${c.asset}`); images.set(c.asset, im); } if (im.complete && im.naturalWidth) { drawVisual(im, im.naturalWidth, im.naturalHeight, c, T); under[c.track] = { src: im, sw: im.naturalWidth, sh: im.naturalHeight, clip: c }; } return; }
       if (!active && !soon) return;
       const slot = mediaFor(c, i), m = slot.el;
       const atEnd = syncMedia(slot, c, T, active);
-      if (remote && active) {
+      if (managed && active) {
         if (m.error) playbackError = 'Could not load this source';
         if (!atEnd && (!slot.src || m.readyState < (playing ? 3 : 2) || m.seeking || (playing && m.paused))) stalled = true;
       }
@@ -930,7 +1105,7 @@ function tick() {
   else if (!stalled) { if (lastGood.width !== cv.width || lastGood.height !== cv.height) { lastGood.width = cv.width; lastGood.height = cv.height; } lastGood.getContext('2d').drawImage(cv, 0, 0); }
   for (const s of slots.values()) if (!s.used && !s.el.paused) s.el.pause();
   for (const m of mattes.values()) if (!m.used && !m.paused) m.pause();
-  if (remote) {
+  if (managed) {
     if (stalled) waitingSince ??= now;
     else if (waitingSince !== null) { playT0 = T; playW0 = now; waitingSince = null; }
     if (waitingSince !== null && now - waitingSince > 8000) playbackError ||= 'Preview timed out. Tap Play to retry';
@@ -944,8 +1119,8 @@ function tick() {
   if (!drag) {
     const vm = $('#viewMode');
     const live = fxApprox ? 'Live preview · cutout effects are approximate while playing — pause, frame_view or render for exact frames' : 'Live preview';
-    const status = remote ? playbackError || (stalled ? 'Loading preview…' : live) : live;
-    if (vm.textContent !== status && (remote || /^Live preview/.test(vm.textContent))) vm.textContent = status;
+    const status = managed ? playbackError || (stalled ? 'Loading preview…' : live) : live;
+    if (vm.textContent !== status && (managed || /^Live preview/.test(vm.textContent))) vm.textContent = status;
   }
 }
 const lastGood = document.createElement('canvas');

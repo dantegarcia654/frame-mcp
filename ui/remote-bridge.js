@@ -4,7 +4,8 @@
   const pending=new Map();
   const send=m=>parent.postMessage({jsonrpc:'2.0',...m},'*');
   const rpc=(method,params)=>new Promise((resolve,reject)=>{const id='studio-'+(++seq),timeout=setTimeout(()=>{pending.delete(id);reject(new Error('ChatGPT did not answer. Refresh the studio.'));},60000);pending.set(id,{resolve:v=>{clearTimeout(timeout);resolve(v)},reject:e=>{clearTimeout(timeout);reject(e)}});send({id,method,params})});
-  const resize=()=>send({method:'ui/notifications/size-changed',params:{height:Math.max(600,Math.ceil(document.documentElement.scrollHeight)),width:document.documentElement.clientWidth}});
+  let hostContext={};
+  const resize=()=>{if((window.openai?.displayMode||hostContext.displayMode)!=='fullscreen')send({method:'ui/notifications/size-changed',params:{height:Math.max(600,Math.min(720,Math.ceil(document.documentElement.scrollHeight))),width:document.documentElement.clientWidth}});};
   function keepMediaLinks(incoming) {
     for (const [key, url] of Object.entries(meta?.media?.files || {})) {
       const next = incoming.files?.[key];
@@ -40,7 +41,8 @@
   window.FRAME_REMOTE={
     connect(fn){listener=fn;queueMicrotask(()=>{if(meta)take({_meta:meta});poll();});},
     url(path){const key=path.split('?')[0];return meta?.media?.files?.[key]||'';},
-    async post(body){
+    revision(){return meta?.studio?.rev;},
+    async post(body, expectedRev){
       if(window.FRAME_TEST_CONTEXT)body={...body,test_context:'automated-ui-check'};
       const task=async()=>{if(!meta)throw new Error('The project is still loading');let r;
         if(body.action==='render')r=await call('frame_render_start',{project_id:meta.editor.id,quality:body.quality||'final'});
@@ -63,7 +65,7 @@
         }
         else if(body.action==='prompt'&&!body.text.startsWith('/')){await sendToAssistant(body.text);return {ok:true};}
         else if(body.action==='open')r=await call('frame_project_state',{project_id:body.id});
-        else r=await call('frame_editor_action',{project_id:meta.editor.id,expected_rev:meta.studio.rev,request:body});
+        else r=await call('frame_editor_action',{project_id:body.project??meta.editor.id,expected_rev:expectedRev??meta.studio.rev,request:body});
         return {ok:true,...r.structuredContent};};
       const result=queue.then(task);queue=result.catch(()=>{});return result;
     },
@@ -71,7 +73,29 @@
   window.addEventListener('message',event=>{if(event.source!==parent)return;const m=event.data;if(m?.jsonrpc!=='2.0')return;if(pending.has(m.id)&&(m.result!==undefined||m.error)){const p=pending.get(m.id);pending.delete(m.id);m.error?p.reject(new Error(m.error.message)):p.resolve(m.result);return;}if(m.method==='ui/notifications/tool-result')take(m.params);if(m.method==='ui/resource-teardown'){clearTimeout(timer);send({id:m.id,result:{}});}});
   window.addEventListener('openai:set_globals',()=>{const o=window.openai;if(o?.toolResponseMetadata)take({_meta:o.toolResponseMetadata});});
   const note=document.createElement('span');note.id='connectionNote';document.querySelector('#transport').append(note);
+  const full=document.querySelector('#phoneFull');
+  const updateHostContext=context=>{
+    hostContext={...hostContext,...context};
+    if(!full)return;
+    const mode=window.openai?.displayMode||hostContext.displayMode||'inline';
+    const next=mode==='fullscreen'?'inline':'fullscreen';
+    const available=hostContext.availableDisplayModes;
+    full.hidden=available?!available.includes(next):!window.openai?.requestDisplayMode;
+    full.textContent=mode==='fullscreen'?'Exit full screen':'Full screen';
+  };
+  if(full){
+    window.addEventListener('openai:set_globals',()=>updateHostContext({}));
+    window.addEventListener('message',event=>{if(event.source===parent&&event.data?.jsonrpc==='2.0'&&event.data.method==='ui/notifications/host-context-changed')updateHostContext(event.data.params);});
+    updateHostContext({});
+    full.onclick=async()=>{
+      const mode=(window.openai?.displayMode||hostContext.displayMode)==='fullscreen'?'inline':'fullscreen';
+      full.disabled=true;
+      try{const result=window.openai?.requestDisplayMode?await window.openai.requestDisplayMode({mode}):await rpc('ui/request-display-mode',{mode});updateHostContext({displayMode:result?.mode||hostContext.displayMode});}
+      catch{note.textContent='The host could not change the editor size.';}
+      finally{full.disabled=false;}
+    };
+  }
   if(window.openai?.toolResponseMetadata)take({_meta:window.openai.toolResponseMetadata});
-  rpc('ui/initialize',{protocolVersion:'2026-01-26',appInfo:{name:'frame-studio',version:'0.3.0'},appCapabilities:{}}).then(()=>send({method:'ui/notifications/initialized'})).catch(e=>{if(!meta)note.textContent=e.message});
+  rpc('ui/initialize',{protocolVersion:'2026-01-26',appInfo:{name:'frame-studio',version:'0.4.0'},appCapabilities:{availableDisplayModes:['inline','fullscreen']}}).then(result=>{updateHostContext(result?.hostContext);send({method:'ui/notifications/initialized'});}).catch(e=>{if(!meta)note.textContent=e.message});
   document.addEventListener('visibilitychange',poll);
 })();
