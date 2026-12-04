@@ -870,8 +870,11 @@ function tick() {
   let stalled = false;
   for (const trackClips of previewTracks) {
     const list = trackClips.map(view);
+    // Each track has two media slots for alternating clips. Only warm the next clip
+    // so another short clip cannot replace the source at the playhead.
+    const nextIndex = list.findIndex((c) => c.start > T);
     list.forEach((c, i) => {
-      const active = T >= c.start && T < end(c) - 0.0005, soon = !active && c.start > T && c.start - T < 3;
+      const active = T >= c.start && T < end(c) - 0.0005, soon = i === nextIndex && c.start - T < 3;
       if (c.kind === 'text') { if (active) { ctx.globalAlpha = clamp((c.opacity ?? 1) * fadeK(c, T), 0, 1); const hit = drawText(ctx, c, cv.width, cv.height); ctx.globalAlpha = 1; textHits.push({ id: c.id, ...hit }); if (c.id === sel) drawSelection(hit, c.id); } return; }
       if (c.kind === 'effect') { if (active) drawEffectClip(c); return; }
       if (c.kind === 'image') { if (!active) return; let im = images.get(c.asset); if (!im) { im = new Image(); im.src = `/media/${P.id}/${c.asset}`; images.set(c.asset, im); } if (im.complete && im.naturalWidth) { drawVisual(im, im.naturalWidth, im.naturalHeight, c, T); under[c.track] = { src: im, sw: im.naturalWidth, sh: im.naturalHeight, clip: c }; } return; }

@@ -9,6 +9,7 @@ import http from 'node:http';
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'frame-test-'));
 const env = { ...process.env, FRAME_PORT: '4791', FRAME_HOME: path.join(tmp, 'home'), FRAME_NO_OPEN: '1', FRAME_PACE: '0',
+  FRAME_ASSEMBLY_EXPERIMENT: '',
   FRAME_PROFILES: path.join(tmp, 'profiles'), FRAME_APPROVED_DIR: path.join(tmp, 'approved'), FRAME_INBOX_DIR: path.join(tmp, 'inbox'), FRAME_INBOX_URL: 'http://127.0.0.1:4797',
   // Decision sheet: always the local mock below, never Google, whatever key the developer has set.
   GEMINI_API_KEY: 'smoke', FRAME_DECISIONS: '', FRAME_DECISIONS_ENDPOINT: 'http://127.0.0.1:4794/v1beta/decisions' };
@@ -50,6 +51,9 @@ const call = async (name, args = {}) => { const r = await (await fetch(`${base}/
 try {
   let r = await call('frame_start', { name: 'smoke', aspect: '16:9' });
   ok('frame_start', /Frame is live/.test(r.text));
+  const advertised = await (await fetch(`${base}/api/tools`)).json();
+  r = await call('frame_assemble', { action: 'status' });
+  ok('experimental assembly is absent by default', !advertised.tools.some((tool) => tool.name === 'frame_assemble') && r.isError);
   r = await call('frame_import', { paths: [clip] });
   ok('frame_import measures silences', /silences/.test(r.text) && /a1 · video/.test(r.text), r.text.split('\n')[2]?.trim());
   ok('import labels the clip on the decision sheet, as a guess', /Decision sheet — gemini-decision-1 guesses, NOT measurements/.test(r.text) && /a1 clip\.mp4: talking_head 90% · hook 1\.5\/2/.test(r.text), r.text.match(/a1 clip\.mp4: .*/)?.[0]);

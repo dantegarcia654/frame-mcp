@@ -1,4 +1,5 @@
 // What Claude sees. These descriptions are the whole contract between Claude and Frame.
+import { ASSEMBLY_EXPERIMENT } from './assembly-experiment.js';
 export const INSTRUCTIONS = `Frame is a live editing room. The user watches a real timeline fill in while you edit, and can stop, steer or hand-edit at any moment.
 
 USE FRAME FOR EVERY VIDEO EDITING TASK. The moment the user asks to edit, cut, assemble, caption, grade or render a video, call frame_start FIRST — before analysing anything — so the window is open while you think. Do not edit video with hidden shell scripts when Frame can do it.
@@ -24,6 +25,35 @@ const pid = { project_id: { type: 'string', description: 'Optional. Defaults to 
 const why = { why: { type: 'string', description: 'One short sentence shown to the user explaining this choice.' } };
 
 export const TOOLS = [
+  ...(ASSEMBLY_EXPERIMENT ? [{
+    name: 'frame_assemble',
+    description: 'Experiment: assemble an indexed footage manifest into an empty V1. Three parallel workers coordinate sequence boundaries. Use single mode for the serial baseline, status to read progress and the same run_id to resume.',
+    inputSchema: { type: 'object', properties: {
+      ...pid,
+      action: { type: 'string', enum: ['run', 'status'] },
+      run_id: { type: 'string', description: 'Stable id for one run. Required to start or resume.' },
+      mode: { type: 'string', enum: ['parallel', 'single'] },
+      max_sequences: { type: 'integer', minimum: 1, maximum: 3 },
+      manifest: {
+        type: 'object', required: ['version', 'sequences'],
+        properties: {
+          version: { const: 1 }, muted: { type: 'boolean' },
+          sequences: {
+            type: 'array', minItems: 3, maxItems: 3,
+            items: { type: 'object', required: ['id', 'slots'], properties: {
+              id: { type: 'string' }, transition: { type: 'string', enum: ['cut', 'fade-in'] },
+              slots: { type: 'array', items: { type: 'object', required: ['id', 'seconds', 'candidates'], properties: {
+                id: { type: 'string' }, seconds: { type: 'number' },
+                candidates: { type: 'array', items: { type: 'object', required: ['asset', 'in', 'score'], properties: {
+                  asset: { type: 'string' }, in: { type: 'number' }, score: { type: 'number' },
+                } } },
+              } } },
+            } },
+          },
+        },
+      },
+    } },
+  }] : []),
   {name:'frame_prompt',description:'Deploy an independent visible prompt cursor immediately. Natural language routes through Google Decisions; exact element-id: property=value skips routing. The open canvas executes the same contextual controls used by the human. A second call can route concurrently. Poll frame_prompt_jobs.',inputSchema:{type:'object',required:['prompt'],properties:{...pid,prompt:{type:'string'},clip_id:{type:'string'},playhead:{type:'number'},cursor:{type:'string',description:'Reuse a named cursor across related edits.'}}}},
   {name:'frame_prompt_jobs',description:'Read cursor progress, routing latency, control values, conflicts and saved revisions.',inputSchema:{type:'object',properties:{...pid}}},
   { name:'frame_revisions', description:'Read the same persistent revision history the human sees, or revert one visual revision. Checks changed properties and preserves unrelated later edits; conflicts are reported.', inputSchema:{type:'object',properties:{...pid,action:{type:'string',enum:['list','revert']},revision_id:{type:'string'},limit:{type:'number'},agent:{type:'string'}}} },
