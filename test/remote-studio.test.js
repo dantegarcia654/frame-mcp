@@ -157,7 +157,7 @@ test('edit real library footage: import, cut, caption, live preview video, revis
   const injected = await tool('frame_add_clip', { project_id: project, asset_id: assets[0].asset_id, path: '/etc/passwd' }); assert.ok(injected.isError, 'unknown arguments are rejected');
   const studio = await okTool('frame_studio', { project_id: project });
   assert.ok(studio._meta.studio.clips.length === 3 && studio._meta.media.preview);
-  // The widget's <video> fetches the signed preview link: rendered on demand from the real timeline.
+  // Compatibility endpoint for older preview consumers.
   const pv = await fetch(studio._meta.media.preview);
   assert.equal(pv.status, 200); assert.equal(pv.headers.get('content-type'), 'video/mp4');
   const pvFile = path.join(tmp, 'preview.mp4'); fs.writeFileSync(pvFile, Buffer.from(await pv.arrayBuffer()));
@@ -191,7 +191,13 @@ test('edit real library footage: import, cut, caption, live preview video, revis
   assert.equal(r.structuredContent.duration, 3); assert.equal(r.structuredContent.warnings, undefined);
   const pv2 = await okTool('frame_preview_video', { project_id: project });
   assert.equal(pv2.structuredContent.rev, r.structuredContent.rev, 'looking at frames does not invalidate the preview');
-  assert.equal((await fetch(pv2.structuredContent.url)).status, 200);
+  assert.equal(pv2._meta.studio.rev, r.structuredContent.rev);
+  for (const asset of assets) {
+    const source = pv2._meta.media.files[`/media/${project}/${asset.asset_id}`];
+    const ranged = await fetch(source, { headers: { Range: 'bytes=0-99' } });
+    assert.equal(ranged.status, 206);
+    assert.equal((await ranged.arrayBuffer()).byteLength, 100);
+  }
 });
 
 test('export a verified MP4 and download it through a signed link', async () => {
@@ -282,7 +288,7 @@ test('nested studio sends a planning request and commits both magnetic edge drag
   await okTool('frame_add_clip', { project_id: id, asset_id: asset, source_in: .5, source_out: 2.5 });
   await okTool('frame_add_clip', { project_id: id, asset_id: asset, source_out: 1 });
   await okTool('frame_add_text', { project_id: id, text: 'Aligned caption', start: 2, duration: 1 });
-  const studio = await okTool('frame_studio', { project_id: id });
+  const studio = await okTool('frame_preview_video', { project_id: id });
   const before = studio.structuredContent;
   const [first, second, caption] = before.clips;
   const widget = (await mcp('resources/read', { uri: 'ui://frame/studio/v3.html' })).body.result.contents[0].text;
@@ -290,11 +296,19 @@ test('nested studio sends a planning request and commits both magnetic edge drag
   const host = 'http://127.0.0.1:4819';
   const shell = 'http://127.0.0.1:4820';
   const app = 'http://127.0.0.1:4821';
-  const browser = await chromium.launch({ executablePath: process.env.FRAME_CHROME, headless: true });
+  // The simulated host uses a loopback media server. Production widgets fetch HTTPS media.
+  const browser = await chromium.launch({ executablePath: process.env.FRAME_CHROME, headless: true, args: ['--disable-features=LocalNetworkAccessChecks,LocalNetworkAccessPermissionPolicy'] });
   try {
-    const page = await browser.newPage({ viewport: { width: 1120, height: 1030 } });
+    const page = await browser.newPage({ viewport: { width: 430, height: 932 }, hasTouch: true, isMobile: true });
     page.setDefaultTimeout(10000);
     page.on('pageerror', error => t.diagnostic(error.message));
+    page.on('console', message => {
+      const reason = message.text().match(/(?:blocked by CORS policy:|Permission was denied)[^\n]*/i)?.[0];
+      if (reason) t.diagnostic(reason.replace(/https?:\/\/[^\s'"<>]+/g, '[URL]'));
+    });
+    page.on('requestfailed', request => {
+      if (new URL(request.url()).pathname.startsWith('/media/')) t.diagnostic(`Media request failed: ${request.failure()?.errorText}`);
+    });
     const drafts = [];
     const edits = [];
     await page.exposeFunction('frameHostRpc', async ({ method, params }) => {
@@ -308,9 +322,10 @@ test('nested studio sends a planning request and commits both magnetic edge drag
       throw new Error(`Unexpected host method: ${method}`);
     });
     await page.route(host + '/', route => route.fulfill({ contentType: 'text/html', body:
-      `<iframe id="shell" src="${shell}/" style="position:absolute;left:140px;top:110px;width:920px;height:840px"></iframe>`,
+      `<meta name="viewport" content="width=device-width, initial-scale=1"><style>@media(max-width:600px){#shell{inset:0!important;width:100vw!important;height:100vh!important}}</style><iframe id="shell" src="${shell}/" style="position:absolute;left:140px;top:110px;width:920px;height:840px"></iframe>`,
     }));
     await page.route(shell + '/', route => route.fulfill({ contentType: 'text/html', body: `
+      <meta name="viewport" content="width=device-width, initial-scale=1"><style>@media(max-width:600px){#studio{inset:0!important;width:100vw!important;height:100vh!important}}</style>
       <iframe id="studio" sandbox="allow-scripts" src="${app}/" style="position:absolute;left:32px;top:48px;width:850px;height:740px"></iframe>
       <script>
         const studio = document.querySelector('iframe');
@@ -329,6 +344,23 @@ test('nested studio sends a planning request and commits both magnetic edge drag
     }));
     await page.goto(host + '/', { waitUntil: 'domcontentloaded' });
     const embedded = page.frameLocator('#shell').frameLocator('#studio');
+    const viewer = embedded.locator('#viewer');
+    await embedded.getByText('Nested frame fixture', { exact: true }).first().waitFor({ state: 'attached' });
+    await viewer.evaluate(canvas => { canvas.dataset.playbackTest = 'mounted'; });
+    await embedded.locator('#play').tap();
+    await viewer.evaluate(async () => {
+      const deadline = performance.now() + 4000;
+      while (window.__frame.T < 0.25 || !performance.getEntriesByName('frame-first-preview').length) {
+        if (performance.now() > deadline) {
+          const sources = [...window.__frame.slots.values()].map(({el}) => ({ready:el.readyState,paused:el.paused,error:el.error?.code,detail:el.error?.message,time:el.currentTime}));
+          throw new Error(`Live source preview did not play (${document.querySelector('#viewMode').textContent}, t=${window.__frame.T}, ${JSON.stringify(sources)})`);
+        }
+        await new Promise(resolve => requestAnimationFrame(resolve));
+      }
+    });
+    t.diagnostic(`Fixture first preview frame at ${(await viewer.evaluate(() => performance.getEntriesByName('frame-first-preview')[0].startTime)).toFixed(0)} ms after widget navigation`);
+    await embedded.locator('#play').tap();
+    await page.setViewportSize({ width: 1120, height: 1030 });
     await embedded.getByRole('button', { name: 'Plan in chat' }).click();
     assert.match(await embedded.getByLabel('Planning skill').textContent(), /caption-story · v1/);
     await embedded.getByRole('button', { name: 'Request draft' }).click();
@@ -381,6 +413,17 @@ test('nested studio sends a planning request and commits both magnetic edge drag
         assert.ok(Math.abs(actual - expected) < .025, `Expected ${expected}s, got ${actual}s`);
       }
     }
+    assert.equal(await viewer.getAttribute('data-playback-test'), 'mounted');
+    await viewer.evaluate(() => window.__frame.seek(0));
+    await embedded.locator('#play').click();
+    await viewer.evaluate(async () => {
+      const deadline = performance.now() + 5000;
+      const playingSecondClip = () => [...window.__frame.slots.values()].some(slot => slot.el.readyState >= 2 && !slot.el.paused && slot.el.currentTime >= 0.15 && slot.el.currentTime < 1);
+      while (window.__frame.T < 1.25 || !playingSecondClip()) {
+        if (performance.now() > deadline) throw new Error('Preview did not play across the revised cut');
+        await new Promise(resolve => requestAnimationFrame(resolve));
+      }
+    });
   } finally {
     await browser.close();
   }
