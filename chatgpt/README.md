@@ -2,6 +2,18 @@
 
 This prototype embeds FRAME's existing canvas preview and timeline in an MCP App. It exposes one existing FRAME project per adapter process. The model can inspect, trim either edge, or split a clip. The panel can scrub, play, select, trim the end, and split at the playhead.
 
+## Marketplace opportunity
+
+In the reported DevDay account, Sam Altman outlined a strategy to build the best AI models, build the best developer tools, and build a marketplace connecting businesses and customers. OpenAI’s public announcements substantiate the ecosystem direction. It introduced apps and the Apps SDK at DevDay, then opened app submissions and directory discovery. Its current plugin documentation describes review, publication, and discovery through name search and direct links. Whether OpenAI would approve, feature, or partner with FRAME remains open. [DevDay announcement](https://openai.com/index/introducing-apps-in-chatgpt/) · [App directory announcement](https://openai.com/index/developers-can-now-submit-apps-to-chatgpt/) · [Current publication and distribution docs](https://developers.openai.com/plugins/deploy/app-review#publication-and-distribution)
+
+**FRAME’s opportunity** is to become the specialized video editing environment people can discover inside ChatGPT. A creator opens FRAME from a conversation, asks ChatGPT to make a cut, watches the existing timeline update, then makes a precise adjustment by hand. Both edits land in the same project. That is the workflow the prototype tests.
+
+**Proposed directory copy**
+
+> Edit video in ChatGPT with FRAME. Ask ChatGPT to trim or split a clip, preview the result on a live timeline, and adjust the cut by hand in the same project.
+
+The next milestone is to verify this workflow in native ChatGPT with a private custom MCP connection. Any directory submission would follow a separate review and publication process. [Connect and test](https://developers.openai.com/plugins/deploy/connect-chatgpt) · [Plugin review](https://developers.openai.com/plugins/deploy/app-review)
+
 ## Run the demo
 
 From the repository root, with Node 22+ and FFmpeg (including libx264):
