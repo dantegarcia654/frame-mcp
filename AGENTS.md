@@ -44,7 +44,7 @@ node bin/frame.js call frame_render '{"quality":"draft"}'
 - **Claude Code:** `node bin/frame.js install`
 - **Codex CLI:** `codex mcp add frame -- node /absolute/path/to/frame-mcp/bin/frame.js mcp`
 - **Any stdio MCP client:** command `node`, args `["/absolute/path/to/frame-mcp/bin/frame.js", "mcp"]`
-- **ChatGPT in the browser:** not directly. ChatGPT web only reaches MCP servers over the network, and Frame speaks stdio and binds to localhost. It would need an HTTP MCP endpoint in front of it. That is not built; see the roadmap. Until then, use Codex, or drive it with `frame call`.
+- **ChatGPT:** use the optional [MCP Apps prototype](chatgpt/README.md) with a private HTTPS connection or Secure MCP Tunnel. The core daemon and stdio bridge still run locally.
 
 ## Change it
 

@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FRAME · MCP Apps demo</title>
+<style>
+  body { margin: 0; background: #141414; color: #f4f4f4; font: 14px system-ui,sans-serif; }
+  header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 14px; }
+  button { font: inherit; padding: 7px 12px; }
+  iframe { width: 100%; display: block; height: min(570px, 76dvh); min-height: 390px; border: 0; }
+  iframe.fullscreen { height: calc(100dvh - 60px); }
+  details { margin: 12px; }
+  pre { white-space: pre-wrap; }
+</style>
+<header>
+  <strong>FRAME · MCP Apps demo</strong>
+  <button id="agentEdit" disabled>Run MCP trim (0.5 s)</button>
+  <output id="result" aria-live="polite"></output>
+</header>
+<iframe id="panel" title="FRAME editing panel" sandbox="allow-scripts allow-same-origin"></iframe>
+<details><summary>Model context received by this demo host</summary><pre id="context"></pre></details>
+<script type="module" src="/demo-host.js"></script>
+</html>

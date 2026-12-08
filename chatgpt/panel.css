@@ -1,0 +1,20 @@
+.frame-panel #app { height: var(--frame-panel-height, 100dvh); grid-template: 44px minmax(115px, 1fr) minmax(150px, 34dvh) / minmax(0, 1fr); }
+.frame-panel main, .frame-panel #stage { grid-template-columns: minmax(0, 1fr); }
+.frame-panel #left, .frame-panel #right, .frame-panel #inspector, .frame-panel #canvasTools,
+.frame-panel #status, .frame-panel #projects, .frame-panel header .chk, .frame-panel #addText,
+.frame-panel #undo, .frame-panel #redo, .frame-panel #pause, .frame-panel #render,
+.frame-panel .keys, .frame-panel .clip .h { display: none; }
+.frame-panel #frameProject { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.frame-panel #frameControls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 6px 10px; }
+.frame-panel #frameControls label { display: flex; gap: 6px; align-items: center; }
+.frame-panel #frameTrimBy { width: 4.5em; }
+.frame-panel #frameFeedback { color: var(--fg); min-width: 0; overflow-wrap: anywhere; }
+.frame-panel #frameSeek { max-width: 21vw; }
+.frame-panel #frameControls button, .frame-panel #frameExpand, .frame-panel #play { min-height: 32px; }
+.frame-panel :focus-visible { outline: 2px solid #fff; outline-offset: -2px; }
+.frame-panel #viewer { pointer-events: none; }
+.frame-panel .clip { cursor: pointer; }
+@media (max-width: 520px) {
+  .frame-panel #frameControls button, .frame-panel #frameExpand, .frame-panel #play { min-height: 40px; }
+  .frame-panel #viewMode, .frame-panel #zoom { display: none; }
+}
