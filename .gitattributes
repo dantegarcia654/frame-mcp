@@ -1,0 +1,3 @@
+
+# Unified patch context includes intentional space-only lines.
+launch/frame-cloud-durable-render/SOURCE.patch whitespace=-blank-at-eol

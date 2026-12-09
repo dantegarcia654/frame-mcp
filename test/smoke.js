@@ -321,5 +321,11 @@ try {
   decideMock.close();
   daemon.kill(); fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); // the daemon may still be finishing a write
 }
+// Hosted exports use a separate pinned runtime; exercise its restart and queue
+// contracts as part of the repository's required smoke entry point.
+if (process.env.FRAME_HOSTED_SOURCE) {
+  const r=spawnSync(process.execPath,['--test','--test-concurrency=1',path.join(process.env.FRAME_HOSTED_SOURCE,'test/render-jobs.test.mjs')],{cwd:root,env:{...process.env,FRAME_CHROME:'/nonexistent/frame-durable-export-smoke'},encoding:'utf8'});
+  ok('hosted exports recover, checkpoint and preserve concurrent edits',r.status===0,r.status===0?'durable export checks passed':(r.stdout+r.stderr).slice(-3000));
+} else console.log('- skipped hosted export checks: set FRAME_HOSTED_SOURCE to an exported/applied runtime');
 console.log(failed ? `\n${failed} check(s) failed` : '\nAll checks passed');
 process.exit(failed ? 1 : 0);

@@ -3,3 +3,7 @@ node_modules
 *.tgz
 demo/*-raw.mp4
 demo/*.marks.json
+
+# Private exported runtime and validation media; release source is the pinned patch.
+/hosted/
+/work/

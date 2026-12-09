@@ -1,0 +1,427 @@
+[
+  {
+    "path": "src/util.js",
+    "hunks": [
+      {
+        "start": 5,
+        "deleteCount": 1,
+        "lines": [
+          "export const VERSION = '1.7.0-hosted.22';\n"
+        ]
+      }
+    ]
+  },
+  {
+    "path": "src/render.js",
+    "hunks": [
+      {
+        "start": 146,
+        "deleteCount": 1,
+        "lines": [
+          "export function ffmpegArgs(g, outFile, { still = false, quality = 'final', preset = process.env.FRAME_EXPORT_PRESET || 'veryfast' } = {}) {\n",
+          "  if(!['ultrafast','superfast','veryfast','faster','fast','medium','slow'].includes(preset))throw new Error('Invalid export encoder preset.');\n"
+        ]
+      },
+      {
+        "start": 152,
+        "deleteCount": 1,
+        "lines": [
+          "    args.push('-map', `[${g.aLabel}]`, '-c:v', 'libx264', '-preset', quality === 'draft' ? 'veryfast' : preset, '-crf', quality === 'draft' ? '26' : '18',\n"
+        ]
+      },
+      {
+        "start": 158,
+        "deleteCount": 1,
+        "lines": [
+          "export function runFfmpeg(args, duration, onProgress, attempt = 1, options = {}) {\n",
+          "  const {command='ffmpeg',stallMs=45000}=options;\n"
+        ]
+      },
+      {
+        "start": 160,
+        "deleteCount": 8,
+        "lines": [
+          "    const p = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'] });\n",
+          "    let err = '', stalled = false, last = Date.now(), carry='', frame=-1,time=-1;\n",
+          "    // FFmpeg emits progress packets even when no frames advance. Count actual\n",
+          "    // encoded frames/output timestamps, never bytes arriving on stdout.\n",
+          "    const dog = setInterval(() => { if (Date.now() - last > stallMs) { stalled = true; p.kill('SIGKILL'); } }, Math.max(25,Math.min(2000,stallMs/4)));\n",
+          "    p.stdout.on('data', d => {\n",
+          "      carry+=d.toString();const lines=carry.split('\\n');carry=lines.pop();\n",
+          "      for(const line of lines){\n",
+          "        const [key,value]=line.trim().split('=');const n=Number(value);\n",
+          "        if(!Number.isFinite(n))continue;\n",
+          "        if(key==='frame'&&n>frame){frame=n;last=Date.now();}\n",
+          "        if((key==='out_time_us'||key==='out_time_ms')&&n>time){time=n;last=Date.now();if(onProgress&&duration)onProgress(Math.min(1,Math.max(0,n/1e6/duration)));}\n",
+          "      }\n",
+          "    });\n",
+          "    p.stderr.on('data', d => { err = (err + d).slice(-6000); });\n",
+          "    p.on('error', e => { clearInterval(dog); reject(new Error('ffmpeg could not start: ' + e.message)); });\n",
+          "    p.on('close', code => {\n"
+        ]
+      },
+      {
+        "start": 169,
+        "deleteCount": 2,
+        "lines": [
+          "      if (stalled && attempt < 2) return runFfmpeg(args, duration, onProgress, attempt + 1, options).then(resolve, reject);\n",
+          "      if (stalled) return reject(new Error('ffmpeg stalled twice without advancing encoded frames or output time. Verified export windows are retained for retry.'));\n"
+        ]
+      }
+    ]
+  },
+  {
+    "path": "src/bounded-render.mjs",
+    "hunks": [
+      {
+        "start": 2,
+        "deleteCount": 0,
+        "lines": [
+          "import {createHash} from 'node:crypto';\n"
+        ]
+      },
+      {
+        "start": 4,
+        "deleteCount": 0,
+        "lines": [
+          "import {probe} from './media.js';\n",
+          "\n",
+          "const hashFile=async file=>{const h=createHash('sha256');for await(const b of fs.createReadStream(file))h.update(b);return h.digest('hex');};\n",
+          "const codeHash=createHash('sha256').update(fs.readFileSync(new URL('./render.js',import.meta.url))).update(fs.readFileSync(new URL('./bounded-render.mjs',import.meta.url))).digest('hex');\n",
+          "const atomic=(file,data)=>{const tmp=file+'.'+process.pid+'.tmp';fs.writeFileSync(tmp,JSON.stringify(data),{mode:0o600});fs.renameSync(tmp,file);};\n"
+        ]
+      },
+      {
+        "start": 8,
+        "deleteCount": 1,
+        "lines": [
+          "  const { file, quality = 'final', rasters, effects, assetPath, loudnorm = true, windowSeconds = 5, checkpointDir, segmentCache } = options;\n"
+        ]
+      },
+      {
+        "start": 11,
+        "deleteCount": 1,
+        "lines": [
+          "  const temp = checkpointDir || fs.mkdtempSync(path.join(path.dirname(file), '.frame-render-'));\n",
+          "  fs.mkdirSync(temp,{recursive:true,mode:0o700});\n",
+          "  if(segmentCache)fs.mkdirSync(segmentCache,{recursive:true,mode:0o700});\n"
+        ]
+      },
+      {
+        "start": 16,
+        "deleteCount": 1,
+        "lines": [
+          "  const parts = [];let reusedWindows=0;\n"
+        ]
+      },
+      {
+        "start": 34,
+        "deleteCount": 1,
+        "lines": [
+          "      const sources=project.clips.filter(c=>c.kind!=='audio'&&c.asset&&c.start<end&&c.start+(c.out-c.in)/c.speed>start).map(c=>[c.asset,project.assets[c.asset]?.renderSha256]);\n",
+          "      if(segmentCache&&sources.some(([,h])=>!h))throw new Error('Shared render cache requires verified source checksums.');\n",
+          "      const fingerprint=createHash('sha256').update(JSON.stringify([codeHash,args.slice(0,-1),sources])).digest('hex');\n",
+          "      const record=part+'.json';let valid=false;\n",
+          "      if(checkpointDir)try{const saved=JSON.parse(fs.readFileSync(record,'utf8'));valid=saved.fingerprint===fingerprint&&saved.sha256===await hashFile(part);}catch{}\n",
+          "      const shared=segmentCache&&path.join(segmentCache,fingerprint+'.mkv');\n",
+          "      if(!valid&&shared)try{\n",
+          "        const saved=JSON.parse(fs.readFileSync(shared+'.json','utf8'));\n",
+          "        if(saved.fingerprint===fingerprint&&saved.sha256===await hashFile(shared)){\n",
+          "          fs.copyFileSync(shared,part,fs.constants.COPYFILE_FICLONE);atomic(record,saved);valid=true;\n",
+          "        }\n",
+          "      }catch{}\n",
+          "      if(!valid){\n",
+          "        await runFfmpeg(args, end - start, progress => onProgress(.9 * (i + progress) / windows,{stage:'encoding',completed_windows:i,total_windows:windows,reused_windows:reusedWindows}));\n",
+          "        const info=await probe(part);\n",
+          "        const targetScale=quality==='draft'?.5:1;\n",
+          "        if(info.width!==Math.round(project.width*targetScale/2)*2||info.height!==Math.round(project.height*targetScale/2)*2||Math.abs(info.duration-(end-start))>2/project.fps)throw new Error('Rendered window has invalid dimensions or duration.');\n",
+          "        const saved={fingerprint,sha256:await hashFile(part),duration:info.duration};\n",
+          "        if(checkpointDir)atomic(record,saved);\n",
+          "        if(shared){const tmp=shared+'.'+process.pid+'.tmp';fs.copyFileSync(part,tmp,fs.constants.COPYFILE_FICLONE);fs.renameSync(tmp,shared);atomic(shared+'.json',saved);}\n",
+          "      }\n",
+          "      if(valid)reusedWindows++;\n",
+          "      onProgress(.9*(i+1)/windows,{stage:'encoding',completed_windows:i+1,total_windows:windows,reused_window:valid,reused_windows:reusedWindows});\n"
+        ]
+      },
+      {
+        "start": 52,
+        "deleteCount": 1,
+        "lines": [
+          "    await runFfmpeg(args, duration, progress => onProgress(.9 + .09 * progress,{stage:'audio',completed_windows:windows,total_windows:windows,reused_windows:reusedWindows}));\n"
+        ]
+      },
+      {
+        "start": 55,
+        "deleteCount": 0,
+        "lines": [
+          "    if(segmentCache){\n",
+          "      // A cache cannot consume the whole source-media volume. Job checkpoints\n",
+          "      // remain separate, so evicting old reusable windows never loses recovery.\n",
+          "      const entries=fs.readdirSync(segmentCache).filter(n=>/^[a-f0-9]{64}\\.mkv$/.test(n)).map(n=>({file:path.join(segmentCache,n),...fs.statSync(path.join(segmentCache,n))})).sort((a,b)=>b.mtimeMs-a.mtimeMs);\n",
+          "      let bytes=0;for(const e of entries){bytes+=e.size;if(bytes>512*1024*1024){fs.rmSync(e.file,{force:true});fs.rmSync(e.file+'.json',{force:true});}}\n",
+          "    }\n"
+        ]
+      },
+      {
+        "start": 56,
+        "deleteCount": 1,
+        "lines": [
+          "    if(!checkpointDir)fs.rmSync(temp, { recursive: true, force: true });\n"
+        ]
+      }
+    ]
+  },
+  {
+    "path": "src/daemon.js",
+    "hunks": [
+      {
+        "start": 57,
+        "deleteCount": 0,
+        "lines": [
+          "  if (process.env.FRAME_EXPORT_WORKER === '1') return;\n"
+        ]
+      },
+      {
+        "start": 994,
+        "deleteCount": 0,
+        "lines": [
+          "  async frame_record_export(a) {\n",
+          "    const p=current(a.project_id);\n",
+          "    if(!/^[0-9a-f-]{36}$/.test(a.job_id||''))throw new Error('Invalid export job.');\n",
+          "    const root=process.env.FRAME_EXPORTS_DIR||path.resolve(HOME,'..','exports');\n",
+          "    const job=JSON.parse(fs.readFileSync(path.join(root,'..','jobs',a.job_id+'.json'),'utf8'));\n",
+          "    if(job.status!=='completed'||job.project_id!==p.id||path.basename(job.filename)!==job.filename)throw new Error('Export does not belong to this project or is not completed.');\n",
+          "    const id='r_export_'+job.id.replaceAll('-','');if(p.renders.some(r=>r.id===id))return [text('Export is already recorded.')];\n",
+          "    const file=path.join(root,job.id,job.filename);if(fs.statSync(file).size!==job.bytes)throw new Error('Export file size changed.');\n",
+          "    p.renders.push({id,status:'done',progress:1,file,quality:job.quality,startedAt:job.started_at,endedAt:job.completed_at,timelineVersion:job.version,duration:job.duration,width:job.width,height:job.height,bytes:job.bytes});\n",
+          "    appendProjectEvent(p,'render.completed',{render_id:id,job_id:job.id,quality:job.quality,duration:job.duration,bytes:job.bytes});\n",
+          "    feed(p,{kind:'render',text:`Export complete \u00b7 ${job.duration}s \u00b7 ${(job.bytes/1e6).toFixed(1)} MB`,renderId:id,done:true});emit(p);\n",
+          "    return [text('Export recorded.')];\n",
+          "  },\n",
+          "\n"
+        ]
+      },
+      {
+        "start": 1019,
+        "deleteCount": 1,
+        "lines": [
+          "      if ((a.checkpoint_dir || a.progress_file || a.segment_cache) && process.env.FRAME_EXPORT_WORKER !== '1') throw new Error('Checkpoint controls are internal to an isolated export worker.');\n",
+          "      await renderBounded(pv, { file, quality, rasters: p.rasters, effects: fx.drawn, assetPath: assetPath(p), loudnorm: a.loudnorm !== false, checkpointDir: a.checkpoint_dir, segmentCache:a.segment_cache }, (pr, detail = {}) => {\n",
+          "        if(a.progress_file)pr=Math.min(.98,pr*.98);\n",
+          "        r.progress = pr;\n",
+          "        if (a.progress_file) {\n",
+          "          const f=a.progress_file,tmp=f+'.'+process.pid+'.tmp';\n",
+          "          let prev={};try{prev=JSON.parse(fs.readFileSync(f,'utf8'));}catch{}\n",
+          "          fs.writeFileSync(tmp,JSON.stringify({...prev,...detail,progress:pr,heartbeat_at:Date.now(),last_progress_at:pr>=(prev.progress||0)+.00001?Date.now():prev.last_progress_at||Date.now()}));fs.renameSync(tmp,f);\n",
+          "        }\n",
+          "        if (Date.now() - lastEmit > 300) { lastEmit = Date.now(); emit(p); }\n",
+          "      });\n"
+        ]
+      },
+      {
+        "start": 1060,
+        "deleteCount": 1,
+        "lines": [
+          "const MUTATING = new Set(['frame_pack', 'frame_import', 'frame_edit', 'frame_cut_silence', 'frame_render', 'frame_record_export', 'frame_step', 'frame_transcribe', 'frame_camera_move', 'frame_cutout']);\n"
+        ]
+      },
+      {
+        "start": 1238,
+        "deleteCount": 1,
+        "lines": [
+          "  if(process.env.FRAME_EXPORT_WORKER !== '1') media.transcriber().then((t) => console.error(`transcripts: ${t ? t.label : 'no engine (macOS 26 + swiftc, or Whisper)'}`)).catch(() => {});\n"
+        ]
+      }
+    ]
+  },
+  {
+    "path": "src/remote-studio.js",
+    "hunks": [
+      {
+        "start": 2,
+        "deleteCount": 0,
+        "lines": [
+          "import {createRenderService} from './render-jobs.mjs';\n"
+        ]
+      },
+      {
+        "start": 52,
+        "deleteCount": 0,
+        "lines": [
+          "  tool('frame_render_cancel', 'Cancel export', 'Cancel one export without changing footage or the timeline. Completed windows remain available for a later retry.', {job_id:str}, ['job_id'], {invoking:'Cancelling export',invoked:'Export cancelled'}),\n"
+        ]
+      },
+      {
+        "start": 102,
+        "deleteCount": 1,
+        "lines": [
+          "export function createRemoteStudio({ root, publicUrl, auth, token, callEngine, readProject, projectsDir, appHtml, resizeImage, inbox, skills, origins = [], routePrefix = '', uploadLink = null, production = null, renderJobs = null, log = () => {} }) {\n"
+        ]
+      },
+      {
+        "start": 134,
+        "deleteCount": 0,
+        "lines": [
+          "  function exportResult(j) {\n",
+          "    const s=publicJob(j);\n",
+          "    if(j.status==='completed'){s.download_url=signed(`/exports/${j.id}`,EXPORT_TTL);s.expires_in_s=EXPORT_TTL;}\n",
+          "    return ok(`Export ${j.status}${j.stage?' \u2014 '+j.stage:''}${j.progress!==undefined?' \u00b7 '+Math.floor(j.progress*100)+'%':''}${j.measured?' \u2014 '+j.measured:''}${s.download_url?'\\nDownload: '+s.download_url:''}${j.error?'\\n'+j.error:''}`,s,studioMeta(getProject(j.project_id)));\n",
+          "  }\n",
+          "  function publicJob(j) {\n",
+          "    const keys=['project_id','status','quality','version','rev','stage','progress','completed_windows','total_windows','reused_windows','heartbeat_at','last_progress_at','elapsed_seconds','queue_position','cpu_steal_percent','error','bytes','measured','reused','output_sha256'];\n",
+          "    return {job_id:j.id,...Object.fromEntries(keys.filter(k=>j[k]!==undefined).map(k=>[k,j[k]]))};\n",
+          "  }\n"
+        ]
+      },
+      {
+        "start": 145,
+        "deleteCount": 3,
+        "lines": [
+          "    const jobs={},projectJobs=exports.list().filter(j=>j.project_id===p.id).sort((a,b)=>a.created_at-b.created_at);\n",
+          "    // Reconcile legacy engine cards without rewriting a concurrently edited project.\n",
+          "    editor.renders=editor.renders.map(r=>{const native=p.renders.find(n=>n.id===r.id),j=projectJobs.find(j=>native?.file?.includes('/'+j.id+'/'));return j&&j.status!=='working'?{...r,status:j.status==='completed'?'done':j.status,progress:j.progress??r.progress}:r;});\n",
+          "    for(const j of projectJobs){\n",
+          "      let r=p.renders.find(r=>r.file?.includes('/'+j.id+'/'));\n",
+          "      if(j.schema===1&&!r){r={id:'r_export_'+j.id.replaceAll('-',''),status:j.status==='completed'?'done':j.status==='working'?'rendering':j.status,quality:j.quality,progress:j.progress||0,stage:j.stage,duration:j.duration,width:j.width,height:j.height,bytes:j.bytes};editor.renders.push(r);}\n",
+          "      if(r&&j.status==='completed'){jobs[r.id]=j.id;files[`/render/${p.id}/${r.id}`]=signed(`/exports/${j.id}`);}\n",
+          "    }\n",
+          "    const latestExport=projectJobs.at(-1);\n",
+          "    return {latestExport:latestExport?{...publicJob(latestExport),...(latestExport.status==='completed'?{download_url:signed(`/exports/${latestExport.id}`,EXPORT_TTL)}:{})}:null,studio:snapshot(p),editor,projects:listProjects().map(x=>({id:x.project_id,name:x.name})),media:{state:signed(`/media/state/${p.id}`),preview:duration(p)?signed(`/media/preview/${p.id}/${rev(p)}.mp4`):null,files},exportJobs:jobs,publicUrl};\n"
+        ]
+      },
+      {
+        "start": 187,
+        "deleteCount": 4,
+        "lines": [
+          "  const ownedExports=renderJobs?null:createRenderService({root,log});\n",
+          "  const exports=renderJobs||ownedExports.forTenant(root,projectsDir);\n",
+          "  const getJob=id=>exports.status(id);\n"
+        ]
+      },
+      {
+        "start": 376,
+        "deleteCount": 23,
+        "lines": [
+          "          assert(!p.paused,'The project is paused. Resume it before exporting.');\n",
+          "          const j=exports.submit(p,a.quality||'final');\n",
+          "          return exportResult(j);\n"
+        ]
+      },
+      {
+        "start": 400,
+        "deleteCount": 6,
+        "lines": [
+          "        case 'frame_render_cancel': return exportResult(await exports.cancel(a.job_id));\n",
+          "        case 'frame_render_status': return exportResult(getJob(a.job_id));\n"
+        ]
+      },
+      {
+        "start": 541,
+        "deleteCount": 0,
+        "lines": [
+          "  if(ownedExports)server.once('close',()=>void ownedExports.stop());\n"
+        ]
+      }
+    ]
+  },
+  {
+    "path": "src/hosted-run.js",
+    "hunks": [
+      {
+        "start": 0,
+        "deleteCount": 0,
+        "lines": [
+          "import {createRenderService} from './render-jobs.mjs';\n"
+        ]
+      },
+      {
+        "start": 44,
+        "deleteCount": 0,
+        "lines": [
+          "  const renderService=createRenderService({root,log,onComplete:async(dir,j)=>{const r=await callEngine(tenant(path.basename(dir)).engine,'frame_record_export',{project_id:j.project_id,job_id:j.id});if(r.isError)throw new Error(r.content?.[0]?.text||'Export history could not be updated.');}});\n",
+          "  const tenantDir=path.join(root,'tenants');\n",
+          "  if(fs.existsSync(tenantDir))for(const id of fs.readdirSync(tenantDir))if(/^[0-9a-f-]{36}$/.test(id)&&accounts.exists(id))renderService.forTenant(path.join(tenantDir,id),path.join(tenantDir,id,'engine','projects'));\n"
+        ]
+      },
+      {
+        "start": 85,
+        "deleteCount": 2,
+        "lines": [
+          "    const engine = engineClient({ port: nextPort++, home, env: { FRAME_DRIVE_CLIENT_ID: undefined, FRAME_DRIVE_CLIENT_SECRET: undefined, FRAME_INBOX_DIR: inboxDir, FRAME_APPROVED_DIR: path.join(dir, 'approved'), FRAME_EXPORTS_DIR:path.join(dir,'exports'), FRAME_PROFILES: path.join(dir, 'profiles'), FRAME_WORKFLOWS_DIR: path.join(dir, 'workflows') } });\n",
+          "    const studio = createRemoteStudio({ root: dir, renderJobs:renderService.forTenant(dir,path.join(home,'projects')), publicUrl, routePrefix: '/t/' + id, callEngine: (name, args) => callEngine(engine, name, args),\n"
+        ]
+      },
+      {
+        "start": 225,
+        "deleteCount": 1,
+        "lines": [
+          "  return { server, auth, accounts, tenant, stop: async () => { captureAutomation.stop(); await renderService.stop(); server.closeAllConnections(); await new Promise((r) => server.close(r)); for (const t of tenants.values()) t.engine.stop(); await Promise.all([uploads?.stop(), production.stop()]); } };\n"
+        ]
+      }
+    ]
+  },
+  {
+    "path": "ui/remote-bridge.js",
+    "hunks": [
+      {
+        "start": 20,
+        "deleteCount": 1,
+        "lines": [
+          "    if(renderStarting||busy){\n",
+          "      const percent=Math.floor((job?.progress||0)*100),stage=(job?.stage||'queued').replaceAll('_',' ');\n",
+          "      exportPanel.textContent=renderStarting?'Starting export\u2026':`${stage} \u00b7 ${percent}%${job?.total_windows?` \u00b7 ${job.completed_windows||0}/${job.total_windows} segments`:''}${job?.queue_position?` \u00b7 queue ${job.queue_position}`:''}. You can keep editing.`;\n",
+          "      if(job?.job_id){const cancel=document.createElement('button');cancel.textContent='Cancel export';cancel.onclick=async()=>{cancel.disabled=true;try{await call('frame_render_cancel',{job_id:job.job_id});}catch(e){document.querySelector('#connectionNote').textContent=e.message;cancel.disabled=false;}};exportPanel.append(cancel);}\n",
+          "      if(job?.cpu_steal_percent>50){const note=document.createElement('small');note.textContent='The server is waiting for CPU capacity; your completed segments are saved.';exportPanel.append(note);}\n",
+          "    }\n"
+        ]
+      }
+    ]
+  },
+  {
+    "path": "package.json",
+    "hunks": [
+      {
+        "start": 2,
+        "deleteCount": 2,
+        "lines": [
+          "  \"version\": \"1.7.0-hosted.22\",\n",
+          "  \"description\": \"Frame \\u2014 the live editing room for Claude. Every cut, grade, caption and render Claude makes shows up on a real timeline you can watch, steer and edit by hand.\",\n"
+        ]
+      },
+      {
+        "start": 26,
+        "deleteCount": 1,
+        "lines": [
+          "    \"test\": \"node --test --test-concurrency=1 test/render-jobs.test.mjs\",\n"
+        ]
+      },
+      {
+        "start": 28,
+        "deleteCount": 1,
+        "lines": [
+          "    \"test:hosted\": \"npm test\",\n",
+          "    \"benchmark:render\": \"node scripts/benchmark.mjs\"\n"
+        ]
+      }
+    ]
+  },
+  {
+    "path": "package-lock.json",
+    "hunks": [
+      {
+        "start": 2,
+        "deleteCount": 1,
+        "lines": [
+          "  \"version\": \"1.7.0-hosted.22\",\n"
+        ]
+      },
+      {
+        "start": 8,
+        "deleteCount": 1,
+        "lines": [
+          "      \"version\": \"1.7.0-hosted.22\",\n"
+        ]
+      }
+    ]
+  }
+]
