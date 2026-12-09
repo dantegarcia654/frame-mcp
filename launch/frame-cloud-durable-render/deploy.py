@@ -15,8 +15,8 @@ import time
 REPO = pathlib.Path(__file__).resolve().parents[2]
 APP = 'frame-mcp-dante'
 MACHINE = '89599ec655dd58'
-BASE = 'sha256:816569cc7fd7f44fc58f8b635df58d6551da6c4720c885ba47e2cf327a9c8af4'
-VERSION = '1.7.0-hosted.21'
+BASE = 'sha256:03e5fa155e7c6536f275999b76dab1bcf08f27d4ac4a920c36cfdcf477e92395'
+VERSION = '1.7.0-hosted.22'
 PACKAGE = REPO / 'launch/frame-cloud-durable-render'
 
 def run(args, capture=False):

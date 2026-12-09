@@ -14,4 +14,4 @@ for(const name of Object.keys(after))if(!outputs.has(name))outputs.set(name,fs.r
 // Verify every output before any write; the patch never edits account data.
 for(const [name,bytes] of outputs)if(hash(bytes)!==after[name])throw new Error('Patched source checksum mismatch: '+name);
 for(const [name,bytes] of outputs){const file=path.join(root,name),tmp=file+'.durable-render.tmp';fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(tmp,bytes);fs.renameSync(tmp,file);}
-console.log('Applied verified durable export runtime 1.7.0-hosted.21.');
+console.log('Applied verified durable export runtime 1.7.0-hosted.22.');

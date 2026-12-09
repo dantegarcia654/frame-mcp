@@ -6,7 +6,7 @@
         "start": 5,
         "deleteCount": 1,
         "lines": [
-          "export const VERSION = '1.7.0-hosted.21';\n"
+          "export const VERSION = '1.7.0-hosted.22';\n"
         ]
       }
     ]
@@ -384,7 +384,7 @@
         "start": 2,
         "deleteCount": 2,
         "lines": [
-          "  \"version\": \"1.7.0-hosted.21\",\n",
+          "  \"version\": \"1.7.0-hosted.22\",\n",
           "  \"description\": \"Frame \\u2014 the live editing room for Claude. Every cut, grade, caption and render Claude makes shows up on a real timeline you can watch, steer and edit by hand.\",\n"
         ]
       },
@@ -412,14 +412,14 @@
         "start": 2,
         "deleteCount": 1,
         "lines": [
-          "  \"version\": \"1.7.0-hosted.21\",\n"
+          "  \"version\": \"1.7.0-hosted.22\",\n"
         ]
       },
       {
         "start": 8,
         "deleteCount": 1,
         "lines": [
-          "      \"version\": \"1.7.0-hosted.21\",\n"
+          "      \"version\": \"1.7.0-hosted.22\",\n"
         ]
       }
     ]

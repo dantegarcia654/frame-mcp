@@ -5,7 +5,7 @@
  import fs from 'node:fs';
  
 -export const VERSION = '1.7.0-hosted.20';
-+export const VERSION = '1.7.0-hosted.21';
++export const VERSION = '1.7.0-hosted.22';
  export const PORT = Number(process.env.FRAME_PORT || 4747);
  export const HOME = process.env.FRAME_HOME || path.join(os.homedir(), '.frame');
  export const BASE = `http://127.0.0.1:${PORT}`;
@@ -407,7 +407,7 @@
    "name": "frame-mcp",
 -  "version": "1.7.0-hosted.20",
 -  "description": "Frame — the live editing room for Claude. Every cut, grade, caption and render Claude makes shows up on a real timeline you can watch, steer and edit by hand.",
-+  "version": "1.7.0-hosted.21",
++  "version": "1.7.0-hosted.22",
 +  "description": "Frame \u2014 the live editing room for Claude. Every cut, grade, caption and render Claude makes shows up on a real timeline you can watch, steer and edit by hand.",
    "type": "module",
    "bin": {
@@ -431,14 +431,14 @@
  {
    "name": "frame-mcp",
 -  "version": "1.7.0-hosted.20",
-+  "version": "1.7.0-hosted.21",
++  "version": "1.7.0-hosted.22",
    "lockfileVersion": 3,
    "requires": true,
    "packages": {
      "": {
        "name": "frame-mcp",
 -      "version": "1.7.0-hosted.20",
-+      "version": "1.7.0-hosted.21",
++      "version": "1.7.0-hosted.22",
        "license": "MIT",
        "dependencies": {
          "@aws-sdk/client-s3": "3.958.0",

@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
-const atomicJSON=(file,data)=>{const tmp=file+'.'+process.pid+'.tmp';fs.writeFileSync(tmp,JSON.stringify(data),{mode:0o600});fs.renameSync(tmp,file);};
+const atomicJSON=(file,data)=>{const tmp=file+'.'+process.pid+'.tmp';fs.writeFileSync(tmp,JSON.stringify(data),{mode:0o644});fs.renameSync(tmp,file);};
 import {acquireStartGate} from '../src/deployment-gate.mjs';
 
 const [action,root,token]=process.argv.slice(2);
@@ -16,7 +16,7 @@ if(action==='acquire') {
   // Expired drain files are safe to remove, but never replace a live owner's lease.
   if(current)fs.unlinkSync(file);
   const d={token:randomUUID(),created_at:Date.now(),expires_at:Date.now()+10*60_000};
-  fs.writeFileSync(file,JSON.stringify(d),{flag:'wx',mode:0o600});console.log(d.token);
+  fs.writeFileSync(file,JSON.stringify(d),{flag:'wx',mode:0o644});console.log(d.token);
   }finally{release();}
 }else if(action==='release') {
   const d=read();if(d){if(d.token!==token)throw new Error('Deployment drain owner mismatch.');fs.unlinkSync(file);}

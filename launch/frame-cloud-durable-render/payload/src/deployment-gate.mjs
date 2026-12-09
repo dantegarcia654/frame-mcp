@@ -7,7 +7,7 @@ const birth=pid=>{try{return fs.readFileSync('/proc/sys/kernel/random/boot_id','
 // acquiring a drain cannot pass each other between a check and worker startup.
 export function acquireStartGate(root) {
   const file=path.join(root,'export-start.lock');let fd;
-  try{fd=fs.openSync(file,'wx',0o600);}catch(e){
+  try{fd=fs.openSync(file,'wx',0o644);}catch(e){
     if(e.code!=='EEXIST')throw e;
     // The critical section is synchronous and only publishes/forks a job. A
     // leftover lock after a crash is recoverable; it never spans an encode.
