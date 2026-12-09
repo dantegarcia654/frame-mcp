@@ -1,0 +1,64 @@
+--- a/src/production-packages.js
++++ b/src/production-packages.js
+@@ -13,0 +14,2 @@
++const IMAGE = /\.(png|jpe?g|webp|gif|bmp|tiff?)$/i;
++const INDEX_VERSION = 2;
+@@ -148,0 +151 @@
++    if (['artwork', 'image', 'editable_image', 'generated_concept_artwork'].includes(explicit) && IMAGE.test(name)) return 'editable_footage';
+@@ -152 +155,2 @@
+-  return /(?:^|\/)(?:\d+_)?(?:raw_footage|editable_footage)(?:\/|$)/i.test(name) && media.test(name) ? 'editable_footage' : 'context';
++  if (/(?:^|\/)(?:\d+_)?(?:assets|images|artwork|graphics)(?:\/|$)/i.test(name) && IMAGE.test(name)) return 'editable_footage';
++  return /(?:^|\/)(?:\d+_)?(?:raw_footage|editable_footage|footage)(?:\/|$)/i.test(name) && media.test(name) ? 'editable_footage' : 'context';
+@@ -156 +160,2 @@
+-  const candidates = entries.filter((e) => !e.directory && /(?:^|\/)manifest\.json$/i.test(e.path));
++  const canonical = entries.filter((e) => !e.directory && /(?:^|\/)manifest\.json$/i.test(e.path));
++  const candidates = canonical.length ? canonical : entries.filter((e) => !e.directory && /(?:^|\/)asset-manifest\.json$/i.test(e.path));
+@@ -207 +212 @@
+-  return { manifestPath, references, project: typeof manifest?.project === 'string' ? manifest.project.slice(0, 200) : undefined,
++  return { index_version: INDEX_VERSION, manifestPath, references, project: typeof manifest?.project === 'string' ? manifest.project.slice(0, 200) : undefined,
+@@ -275 +280,20 @@
+-    return { job, dataDir, index: read(path.join(dataDir, 'index.json')) };
++    const file = path.join(dataDir, 'index.json');
++    let index = read(file);
++    if ((index.index_version || 1) < INDEX_VERSION) {
++      // Upgrade only derived metadata. Keep file bytes, IDs, reference roles,
++      // archive, project and timeline intact, including across restarts.
++      const entries = index.assets.filter((asset) => asset.present).map((asset) => ({
++        path: asset.path, bytes: asset.bytes, sha256: asset.sha256,
++        explicitRole: ['editable_footage', 'reference_only'].includes(asset.role) ? asset.role : undefined,
++      }));
++      try {
++        const next = { ...indexPackage(path.join(dataDir, 'files'), entries), archive: index.archive };
++        write(file, next);
++        index = next;
++      } catch {
++        // A newly discovered malformed fallback manifest must not hide an
++        // otherwise readable old package. Keep the original index recoverable.
++        log('FRAME could not upgrade production package metadata');
++      }
++    }
++    return { job, dataDir, index };
+@@ -301 +325 @@
+-      const dataDir = path.join(dir, 'package'), index = read(path.join(dataDir, 'index.json'));
++      const { dataDir, index } = ready(tenant, id);
+@@ -321,2 +345,3 @@
+-      if (item.asset.role !== 'editable_footage') throw new Error('Only editable production footage can be added to the timeline.');
+-      if (!EDITABLE.test(item.asset.path)) throw new Error('Production footage must be an MP4, M4V, or MOV video.');
++      if (item.asset.role !== 'editable_footage') throw new Error('Only editable production media can be added to the project. Reference-only and context files cannot be imported.');
++      const image = IMAGE.test(item.asset.path);
++      if (!EDITABLE.test(item.asset.path) && !image) throw new Error('Production media must be an MP4, M4V, MOV, PNG, JPEG, WebP, GIF, BMP, or TIFF file.');
+@@ -326,2 +351,10 @@
+-        if (fs.readSync(fd, header, 0, header.length, 0) !== header.length || header.toString('ascii', 4, 8) !== 'ftyp') {
+-          throw new Error('Production footage must contain a valid MP4 or MOV file header.');
++        const size = fs.readSync(fd, header, 0, header.length, 0);
++        let valid = size === 12 && header.toString('ascii', 4, 8) === 'ftyp';
++        if (image) {
++          const ext = path.extname(item.asset.path).toLowerCase();
++          valid = ext === '.png' ? size >= 8 && header.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))
++            : ['.jpg', '.jpeg'].includes(ext) ? size >= 3 && header.subarray(0, 3).equals(Buffer.from('ffd8ff', 'hex'))
++            : ext === '.webp' ? size === 12 && header.toString('ascii', 0, 4) === 'RIFF' && header.toString('ascii', 8, 12) === 'WEBP'
++            : ext === '.gif' ? size >= 6 && ['GIF87a', 'GIF89a'].includes(header.toString('ascii', 0, 6))
++            : ext === '.bmp' ? size >= 2 && header.toString('ascii', 0, 2) === 'BM'
++            : size >= 4 && ['49492a00', '4d4d002a'].includes(header.subarray(0, 4).toString('hex'));
+@@ -328,0 +362 @@
++        if (!valid) throw new Error(image ? 'Production image header does not match its file type.' : 'Production footage must contain a valid MP4 or MOV file header.');
