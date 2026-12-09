@@ -36,6 +36,7 @@ const pdir = (id) => mkdirp(path.join(HOME, 'projects', id));
 const cacheFile = (p, name) => path.join(mkdirp(path.join(pdir(p.id), 'cache')), name);
 // Atomic: write a temp file, then rename over project.json. A full disk then fails the save, never empties the project.
 function save(p) {
+  delete p.saveError;
   p.updatedAt = Date.now(); const f = path.join(pdir(p.id), 'project.json'), tmp = `${f}.${process.pid}.tmp`;
   try { fs.writeFileSync(tmp, JSON.stringify(p)); fs.renameSync(tmp, f); }
   catch (e) { try { fs.rmSync(tmp, { force: true }); } catch {} console.error(`Frame could not save ${p.id}: ${e.message}`); p.saveError = e.code || e.message; }
@@ -712,6 +713,10 @@ const handlers = {
   async frame_edit(a) {
     const p = current(a.project_id);
     if (!Array.isArray(a.ops) || !a.ops.length) throw new Error('frame_edit needs ops: [{op: "...", ...}].');
+    if (a.expected_version != null) {
+      const edit = commitVersionedEdit(p, a.expected_version, a.ops, { type: 'agent', name: a.agent || 'Agent' });
+      return [text(edit)];
+    }
     if (p.paused) return [text('Not applied.')];
     if (a.ops.some((o) => ['add_captions', 'add_effects_at_words'].includes(o.op))) { // these read the transcript: wait for one still being made
       const tracks = new Set(a.ops.map((o) => o.source_track || o.source || 'V1'));
@@ -1037,6 +1042,14 @@ async function uiAction(b) {
     case 'pause': for(const job of p.promptJobs||[])if(['routing','ready','executing'].includes(job.status)){job.status='cancelled';job.phase='Stopped by you';} p.paused = true; p.status = { state: 'paused', label: 'Paused by you' }; feed(p, { actor: 'user', kind: 'user', text: 'Paused Claude' }); say('control', 'User pressed PAUSE.'); break;
     case 'resume': p.paused = false; p.status = { state: 'active', label: 'Resumed' }; feed(p, { actor: 'user', kind: 'user', text: 'Resumed Claude' }); say('control', 'User pressed RESUME — continue.'); break;
     case 'ops': {
+      if (b.expected_version != null) {
+        try {
+          commitVersionedEdit(p, b.expected_version, b.ops, uiAuthor);
+          return { ok: true };
+        } catch (error) {
+          return { error: error.message };
+        }
+      }
       const promptJob=promptRunner.validate(p,b);
       const author=promptJob?{type:'agent',name:promptJob.cursor,method:'Live canvas control'}:uiAuthor;
       snapshot(p);
@@ -1067,6 +1080,34 @@ async function uiAction(b) {
   }
   emit(p);
   return { ok: true };
+}
+
+// Both MCP Apps paths check and commit against one daemon version. Stage the timeline and
+// edit log so a rejected operation or failed disk write never reaches the running preview.
+function commitVersionedEdit(p, version, ops, author) {
+  if (p.version !== version) throw new Error('The timeline changed. Inspect the latest revision and retry.');
+  if (p.paused && author.type === 'agent') throw new Error('Frame is paused.');
+  if (ops?.length !== 1 || !['trim_clip', 'split_clip'].includes(ops[0].op)) {
+    throw new Error('A version-checked edit must be a single trim or split.');
+  }
+  const [op] = ops;
+  const draft = {
+    ...p, version: p.version + 1, clips: structuredClone(p.clips), tracks: [...p.tracks],
+    feed: [...p.feed], inbox: [...p.inbox], revisions: [...(p.revisions || [])]
+  };
+  const edit = applyRevision(draft, op, { loadEnv: loadEnv(p) }, author);
+  if (!edit.revision) throw new Error(edit.text);
+  const human = author.type === 'human';
+  feed(draft, { actor: human ? 'user' : 'claude', agent: human ? undefined : author.name,
+    revisionId: edit.revision.id, kind: 'op', op: op.op, text: edit.text, clipIds: edit.clipIds, t: edit.t });
+  if (human) draft.inbox.push({ id: uid('i_'), ts: Date.now(), kind: 'manual edit', text: edit.text });
+  save(draft);
+  if (draft.saveError) throw new Error('Frame could not save this edit.');
+  snapshot(p);
+  Object.assign(p, draft);
+  delete p.saveError;
+  emit(null, { focus: { clipIds: edit.clipIds, t: edit.t, agent: author.name } });
+  return edit.text;
 }
 
 // ───────────────────────── HTTP
@@ -1105,6 +1146,10 @@ export function startDaemon() {
         if (url.pathname === '/api/ping') return json(res, { name: 'frame', version: VERSION, pid: process.pid, clients: clients.size });
         if (url.pathname === '/api/packs') return json(res, { packs: packs.listPacks() });
         if (parts[0] === 'pack' && parts.length === 3) { const pk = packs.getPack(parts[1]); const f = pk && pk.items.find((i) => i.file === parts[2]); return f ? sendFile(req, res, path.join(HOME, 'packs', pk.id, f.file), 'private, max-age=3600') : res.writeHead(404).end(); }
+        if (parts[0] === 'api' && parts[1] === 'chatgpt-project' && parts.length === 3 && /^p_[a-z0-9]+$/.test(parts[2])) {
+          const p = load(parts[2]);
+          return p ? json(res, publicProject(p)) : json(res, { error: 'Project unavailable.' }, 404);
+        }
         if (url.pathname === '/api/tools') return json(res, { tools: TOOLS, instructions: INSTRUCTIONS });
         if (url.pathname === '/api/events') {
           res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });

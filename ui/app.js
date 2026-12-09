@@ -5,6 +5,9 @@ import { timelineRows } from './timeline-groups.js';
 // Frame UI. Shows the daemon's project state live, previews the timeline in real time, and lets the human edit the same timeline.
 import { drawText, rasterText, textKey, reflowLines } from './text-draw.js';
 import { EFFECTS, drawEffect, trackAt, placeRect, mapBox, effectTime } from './effects.js';
+const editorHost = window.frameEditorHost;
+const mediaUrl = (path) => editorHost?.mediaUrl(path) ?? path;
+const configureMedia = (element) => { if (editorHost) element.crossOrigin = 'anonymous'; };
 const $ = (s) => document.querySelector(s);
 const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; };
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -14,6 +17,7 @@ const dur = (c) => (c.out - c.in) / (c.speed || 1);
 const end = (c) => c.start + dur(c);
 let activePromptControl=null;
 function post(body){
+  if (editorHost) return Promise.resolve({ error: 'Use the trim and split controls in this panel.' });
   const job=activePromptControl;
   const payload={...body,...(job?{prompt_job:{id:job.id,client:job.client}}:{})};
   if(new URLSearchParams(location.search).has('automation_check'))payload.test_context='automated-ui-check';
@@ -35,6 +39,7 @@ const seenUi = new Set();
 
 // ───────────────────────── state stream
 function connect() {
+  if (editorHost) return editorHost.connect(onState);
   const es = new EventSource('/api/events');
   es.onmessage = (ev) => { const m = JSON.parse(ev.data); if (m.type === 'state') onState(m); else if (m.type === 'project_delta') onProjectDelta(m); else if (m.type === 'generating') { GEN = m.jobs || []; renderGen(); } };
   es.onerror = () => { setStatus('', 'Reconnecting…'); };
@@ -44,7 +49,7 @@ function onState(m) {
   const switched = !P || !m.project || P.id !== m.project.id;
   P = m.project; lastCallAt = m.lastCallAt || lastCallAt;
   if (switched) { known = new Set(); knownFeed = new Set(); $('#feed').innerHTML = ''; sel = null; T = Math.max(0, Number(new URLSearchParams(location.search).get('t')) || 0); firstState = true; autoFit = true; renderView = null; showRender(null); }
-  renderProjects(m.projects || []);
+  if (!editorHost) renderProjects(m.projects || []);
   $('#empty').hidden = !!(P && (P.clips.length || Object.keys(P.assets).length));
   if (!P) { $('#empty').hidden = false; return; }
   document.title = `${P.name} — Frame`;
@@ -54,10 +59,17 @@ function onState(m) {
   for (const c of P.clips) byTrack.get(c.track)?.push(c);
   previewTracks = [...byTrack].sort(([a],[b]) => order(a)-order(b)).map(([,list])=>list.sort((a,b)=>a.start-b.start));
   const layout = JSON.stringify([P.tracks, P.markers, P.clips.map(c=>[c.id,c.track,c.start,c.in,c.out,c.speed,c.label])]);
-  renderBin(); renderGen(); renderSteps(); renderFeed();
+  if (!editorHost) { renderBin(); renderGen(); renderSteps(); renderFeed(); }
   if (switched || layout !== timelineLayoutKey) {
     timelineLayoutKey = layout;
     renderTimeline();
+  }
+  if (editorHost) {
+    if (T >= P.duration) seek(Math.max(0, P.duration - 1 / P.fps));
+    sizeViewer();
+    editorHost.onSelection(sel);
+    firstState = false;
+    return;
   }
   if (!textEditor) renderInspector();
   renderStatus(); rasterizeTexts();
@@ -118,7 +130,7 @@ function renderStatus() {
   if (ago < 180) return setStatus('warm', `Claude active · last action ${Math.round(ago)}s ago`);
   setStatus(activeJobs.length?'busy':'', activeJobs.length?`${activeJobs.length} prompts running`:'Canvas ready');
 }
-setInterval(renderStatus, 1000);
+if (!editorHost) setInterval(renderStatus, 1000);
 
 // ───────────────────────── bin + steps
 // Audio packs: sounds and soundtracks saved inside Frame. Click ▶ to hear one, + to add it to the project's bin.
@@ -390,7 +402,7 @@ function clipEl(raw, h) {
       for (let k = 0; k < n; k++) {
         const i = el('i'); const t = c.kind === 'image' ? 0 : c.in + ((k + 0.5) / n) * (c.out - c.in);
         const idx = a.thumbs > 1 ? clamp(Math.floor((t / a.duration) * a.thumbs), 0, a.thumbs - 1) : 0;
-        i.style.backgroundImage = `url(/thumbs/${P.id}/${a.id})`; i.style.backgroundSize = `${a.thumbs * 100}% 100%`; i.style.backgroundPosition = a.thumbs > 1 ? `${(idx / (a.thumbs - 1)) * 100}% 0` : 'center';
+        i.style.backgroundImage = `url("${mediaUrl(`/thumbs/${P.id}/${a.id}`)}")`; i.style.backgroundSize = `${a.thumbs * 100}% 100%`; i.style.backgroundPosition = a.thumbs > 1 ? `${(idx / (a.thumbs - 1)) * 100}% 0` : 'center';
         if (c.kind === 'image') i.style.backgroundSize = 'cover';
         tiles.append(i);
       }
@@ -402,13 +414,23 @@ function clipEl(raw, h) {
     if (fx.length) d.append(el('span', 'fx', fx.join(' ')));
   }
   d.append(el('div', 'h l'), el('div', 'h r'));
-  d.onmousedown = (e) => startDrag(e, raw);
-  if (raw.kind === 'text') d.ondblclick = (e) => { e.stopPropagation(); select(raw.id); if (T < raw.start || T >= end(raw)) seek(raw.start + Math.min(0.2, dur(raw) / 2)); if (renderView) showRender(null); tick(); openTextEditor(raw.id); }; // draw now so the caption's box is known, and take the keyboard at once
+  if (editorHost) {
+    d.tabIndex = 0;
+    d.setAttribute('role', 'button');
+    d.onclick = () => { select(raw.id); seek(raw.start); };
+    d.onkeydown = (e) => {
+      if (!['Enter', ' '].includes(e.key)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      d.click();
+    };
+  } else d.onmousedown = (e) => startDrag(e, raw);
+  if (!editorHost && raw.kind === 'text') d.ondblclick = (e) => { e.stopPropagation(); select(raw.id); if (T < raw.start || T >= end(raw)) seek(raw.start + Math.min(0.2, dur(raw) / 2)); if (renderView) showRender(null); tick(); openTextEditor(raw.id); }; // draw now so the caption's box is known, and take the keyboard at once
   return d;
 }
 async function drawWave(cv, c, a) {
   const key = `${P.id}/${a.id}`;
-  envCache[key] ||= fetch(`/env/${key}`).then((r) => r.json()).catch(() => null);
+  envCache[key] ||= fetch(mediaUrl(`/env/${key}`)).then((r) => r.json()).catch(() => null);
   const env = await envCache[key]; if (!env) return;
   const g = cv.getContext('2d'); g.clearRect(0, 0, cv.width, cv.height);
   if (c.kind !== 'audio') { g.fillStyle = 'rgba(0,0,0,.7)'; g.fillRect(0, 0, cv.width, cv.height); }
@@ -420,8 +442,8 @@ async function drawWave(cv, c, a) {
     g.fillRect(x, (cv.height - hh) / (c.kind === 'audio' ? 2 : 1), 1, hh);
   }
 }
-function placePlayhead() { $('#playhead').style.left = `${T * pps}px`; $('#tc').textContent = tc(T); }
-function select(id) { sel = id; document.querySelectorAll('.clip').forEach((d) => d.classList.toggle('sel', d.dataset.id === id)); renderInspector(); renderCanvasTools(); }
+function placePlayhead() { if (editorHost) $('#frameSeek').value = T; $('#playhead').style.left = `${T * pps}px`; $('#tc').textContent = tc(T); }
+function select(id) { sel = id; document.querySelectorAll('.clip').forEach((d) => d.classList.toggle('sel', d.dataset.id === id)); if (editorHost) editorHost.onSelection(sel); else { renderInspector(); renderCanvasTools(); } }
 
 // manual editing: move / trim
 function startDrag(e, raw) {
@@ -635,6 +657,8 @@ $('#render').onclick = () => P && post({ action: 'render', quality: 'final' });
 $('#play').onclick = () => togglePlay();
 $('#backToTimeline').onclick = () => showRender(null);
 addEventListener('keydown', (e) => {
+  if (editorHost && ![' ', 'ArrowLeft', 'ArrowRight', 'Escape'].includes(e.key)) return;
+  if (editorHost && ['INPUT', 'BUTTON'].includes(document.activeElement.tagName)) return;
   if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { if (e.key === 'Escape') document.activeElement.blur(); return; }
   if (e.key === ' ') { e.preventDefault(); togglePlay(); }
   else if (e.key === 's' || e.key === 'S') splitSel();
@@ -669,8 +693,8 @@ function togglePlay() {
 function fadeK(c, t) { const lt = t - c.start, d = dur(c); let k = 1; if (c.fadeIn && lt < c.fadeIn) k *= Math.max(0, lt / c.fadeIn); if (c.fadeOut && lt > d - c.fadeOut) k *= Math.max(0, (d - lt) / c.fadeOut); return k; }
 function mediaFor(c, idx) {
   const key = `${c.track}:${idx % 2}`; let s = slots.get(key);
-  if (!s) { s = { el: document.createElement(c.kind === 'audio' ? 'audio' : 'video') }; s.el.preload = 'auto'; s.el.playsInline = true; slots.set(key, s); }
-  const src = `/media/${P.id}/${c.asset}`;
+  if (!s) { s = { el: document.createElement(c.kind === 'audio' ? 'audio' : 'video') }; configureMedia(s.el); s.el.preload = 'auto'; s.el.playsInline = true; slots.set(key, s); }
+  const src = mediaUrl(`/media/${P.id}/${c.asset}`);
   if (s.src !== src) { s.src = src; s.el.src = src; }
   s.used = true; return s.el;
 }
@@ -796,15 +820,15 @@ const fxCv = { base: document.createElement('canvas'), matte: document.createEle
 let fxApprox = false, matteShown = null;
 const makeCanvas = (w, h) => { const e = document.createElement('canvas'); e.width = w; e.height = h; return e; };
 function matteEl(a) {
-  const src = `/matte/${P.id}/${a.id}?v=${a.cutout.version}`;
+  const src = mediaUrl(`/matte/${P.id}/${a.id}?v=${a.cutout.version}`);
   let m = mattes.get(a.id);
-  if (!m) { m = document.createElement('video'); m.muted = true; m.preload = 'auto'; m.playsInline = true; mattes.set(a.id, m); }
+  if (!m) { m = document.createElement('video'); configureMedia(m); m.muted = true; m.preload = 'auto'; m.playsInline = true; mattes.set(a.id, m); }
   if (m.dataset.src !== src) { m.dataset.src = src; m.src = src; }
   m.used = true; return m;
 }
 function trackFor(a) {
   const k = `${P.id}/${a.id}/${a.cutout.version}`;
-  if (!trackData.has(k)) { trackData.set(k, null); fetch(`/track/${P.id}/${a.id}?v=${a.cutout.version}`).then((r) => r.json()).then((j) => trackData.set(k, j)).catch(() => {}); }
+  if (!trackData.has(k)) { trackData.set(k, null); fetch(mediaUrl(`/track/${P.id}/${a.id}?v=${a.cutout.version}`)).then((r) => r.json()).then((j) => trackData.set(k, j)).catch(() => {}); }
   return trackData.get(k);
 }
 function syncMatte(m, want, rate) {
@@ -846,7 +870,7 @@ function drawEffectClip(c) {
     if (!pa) note = `${fx.label} needs a plate: a shot of the empty set from the same angle`;
     else {
       let src = images.get(`plate:${pa.id}`), sw = pa.width, sh = pa.height;
-      if (!src) { if (pa.kind === 'image') { src = new Image(); src.src = `/media/${P.id}/${pa.id}`; } else { src = document.createElement('video'); src.muted = true; src.preload = 'auto'; src.src = `/media/${P.id}/${pa.id}`; src.addEventListener('loadedmetadata', () => { src.currentTime = (src.duration || 0) / 2; }, { once: true }); } images.set(`plate:${pa.id}`, src); }
+      if (!src) { if (pa.kind === 'image') { src = new Image(); configureMedia(src); src.src = mediaUrl(`/media/${P.id}/${pa.id}`); } else { src = document.createElement('video'); src.muted = true; src.preload = 'auto'; configureMedia(src); src.src = mediaUrl(`/media/${P.id}/${pa.id}`); src.addEventListener('loadedmetadata', () => { src.currentTime = (src.duration || 0) / 2; }, { once: true }); } images.set(`plate:${pa.id}`, src); }
       const ready = pa.kind === 'image' ? src.complete && src.naturalWidth : src.readyState >= 2;
       if (ready) { const pg = fxCv.plate.getContext('2d'); pg.globalAlpha = 1; pg.fillStyle = '#000'; pg.fillRect(0, 0, W, H); drawVisual(src, sw, sh, { ...u.clip, opacity: 1, fadeIn: 0, fadeOut: 0 }, T, pg, W, H, { key: false }); plate = fxCv.plate; }
     }
@@ -874,7 +898,7 @@ function tick() {
       const active = T >= c.start && T < end(c) - 0.0005, soon = !active && c.start > T && c.start - T < 3;
       if (c.kind === 'text') { if (active) { ctx.globalAlpha = clamp((c.opacity ?? 1) * fadeK(c, T), 0, 1); const hit = drawText(ctx, c, cv.width, cv.height); ctx.globalAlpha = 1; textHits.push({ id: c.id, ...hit }); if (c.id === sel) drawSelection(hit, c.id); } return; }
       if (c.kind === 'effect') { if (active) drawEffectClip(c); return; }
-      if (c.kind === 'image') { if (!active) return; let im = images.get(c.asset); if (!im) { im = new Image(); im.src = `/media/${P.id}/${c.asset}`; images.set(c.asset, im); } if (im.complete && im.naturalWidth) { drawVisual(im, im.naturalWidth, im.naturalHeight, c, T); under[c.track] = { src: im, sw: im.naturalWidth, sh: im.naturalHeight, clip: c }; } return; }
+      if (c.kind === 'image') { if (!active) return; let im = images.get(c.asset); if (!im) { im = new Image(); configureMedia(im); im.src = mediaUrl(`/media/${P.id}/${c.asset}`); images.set(c.asset, im); } if (im.complete && im.naturalWidth) { drawVisual(im, im.naturalWidth, im.naturalHeight, c, T); under[c.track] = { src: im, sw: im.naturalWidth, sh: im.naturalHeight, clip: c }; } return; }
       if (!active && !soon) return;
       const m = mediaFor(c, i); syncMedia(m, c, T, active);
       if (active && c.kind === 'video') { if (m.readyState >= 2 && !m.seeking) { const a = P.assets[c.asset]; drawVisual(m, a.width, a.height, c, T); under[c.track] = { src: m, sw: a.width, sh: a.height, clip: c }; } else stalled = true; }
@@ -1062,7 +1086,7 @@ cv.addEventListener('dblclick',e=>{const p=canvasPoint(e),h=graphicAt(p.x,p.y);i
 canvasTools.addEventListener('focusout',()=>queueMicrotask(()=>{renderCanvasTools();processPromptJobs(P?.promptJobs||[]);}));
 
 // Independent prompt cursors. Routing overlaps; actual control commits are short UI turns.
-const promptClientId=crypto.randomUUID(),promptInProgress=new Set();
+const promptClientId=editorHost ? null : crypto.randomUUID(),promptInProgress=new Set();
 const isAutomationCheck = new URLSearchParams(location.search).has('automation_check');let canvasExecution=Promise.resolve();
 const livePrompts=el('div','livePrompts');livePrompts.id='livePrompts';$('#feed').before(livePrompts);
 composer.placeholder='Describe a canvas change… Send another prompt while this one runs.';
@@ -1143,4 +1167,4 @@ async function executeCanvasPrompt(job){
  const result=await token.completion;if(result.error)throw new Error(result.error);
  setTimeout(()=>input.classList.remove('promptControl'),250);
 }
-document.addEventListener('visibilitychange',()=>processPromptJobs(P?.promptJobs||[]));
+if (!editorHost) document.addEventListener('visibilitychange',()=>processPromptJobs(P?.promptJobs||[]));
