@@ -12,7 +12,7 @@ In the reported DevDay account, Sam Altman outlined a strategy to build the best
 
 > Edit video in ChatGPT with FRAME. Ask ChatGPT to trim or split a clip, preview the result on a live timeline, and adjust the cut by hand in the same project.
 
-The next milestone is to verify this workflow in native ChatGPT with a private custom MCP connection. Any directory submission would follow a separate review and publication process. [Connect and test](https://developers.openai.com/plugins/deploy/connect-chatgpt) · [Plugin review](https://developers.openai.com/plugins/deploy/app-review)
+The core loop was verified in the native ChatGPT web host on December 8, 2026 using a private custom MCP connection: a model trim updated the mounted timeline, a manual split reached model context, and a fresh conversation recovered both edits. See [native validation evidence and limits](NATIVE-VALIDATION.md). Phone validation remains pending. Any directory submission would follow a separate review and publication process. [Connect and test](https://developers.openai.com/plugins/deploy/connect-chatgpt) · [Plugin review](https://developers.openai.com/plugins/deploy/app-review)
 
 ## Run the demo
 
@@ -61,8 +61,8 @@ Checked December 8, 2026 against the [official Apps SDK](https://developers.open
 
 | Surface | Prototype and host status |
 | --- | --- |
-| Inline and fullscreen | Declared in the MCP Apps handshake and the UI resource. Fullscreen switching exercised in the browser host. Native ChatGPT rendering still needs a workspace test. |
-| Global sidebar / thread panel | Both entrypoints are advertised. The Extensions spec lists them for desktop, Work web, iOS and Android. Launching them in those clients still needs testing. |
+| Inline and fullscreen | Verified in ChatGPT web on desktop through a private MCP tunnel: decoded playback, trim updates without canvas/video remounts, and fullscreen round trip without a canvas remount. Native macOS, iOS and Android clients remain untested. |
+| Global sidebar / thread panel | Both entrypoints are advertised. The global Open plugin route and conversation-inline editor were verified in ChatGPT web. A separately launched thread panel and client-specific sidebar behavior remain unverified. |
 | Picture-in-picture | The legacy Apps SDK reference describes PiP. The current Extensions display-mode specification limits ChatGPT to inline and fullscreen, so the prototype does not advertise PiP. |
 | Mobile | The timeline controls fit a 390 px Chromium viewport. Native iOS and Android, playback policy, and host layout still need device tests. The Extensions matrix describes Work web; classic ChatGPT surface parity is unverified. |
 | Other capabilities | File entrypoints, uploads, project switching, advanced timeline tools and media export from the embedded panel are outside this prototype. The standard FRAME editor and renderer can still work on the project. |
