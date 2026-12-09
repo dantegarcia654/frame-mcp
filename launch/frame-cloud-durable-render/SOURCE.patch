@@ -1,0 +1,444 @@
+--- a/src/util.js
++++ b/src/util.js
+@@ -3,7 +3,7 @@
+ import path from 'node:path';
+ import fs from 'node:fs';
+ 
+-export const VERSION = '1.7.0-hosted.20';
++export const VERSION = '1.7.0-hosted.21';
+ export const PORT = Number(process.env.FRAME_PORT || 4747);
+ export const HOME = process.env.FRAME_HOME || path.join(os.homedir(), '.frame');
+ export const BASE = `http://127.0.0.1:${PORT}`;
+--- a/src/render.js
++++ b/src/render.js
+@@ -144,31 +144,42 @@
+   return { inputs, filters, vOut, aLabel, duration: D, warnings };
+ }
+ 
+-export function ffmpegArgs(g, outFile, { still = false, quality = 'final' } = {}) {
++export function ffmpegArgs(g, outFile, { still = false, quality = 'final', preset = process.env.FRAME_EXPORT_PRESET || 'veryfast' } = {}) {
++  if(!['ultrafast','superfast','veryfast','faster','fast','medium','slow'].includes(preset))throw new Error('Invalid export encoder preset.');
+   const args = ['-hide_banner', '-y', '-nostats'];
+   for (const i of g.inputs) args.push(...i);
+   args.push('-filter_complex', g.filters.join(';'), '-map', `[${g.vOut}]`);
+   if (still) args.push('-frames:v', '1', '-q:v', '4', outFile);
+   else {
+-    args.push('-map', `[${g.aLabel}]`, '-c:v', 'libx264', '-preset', quality === 'draft' ? 'veryfast' : 'medium', '-crf', quality === 'draft' ? '26' : '18',
++    args.push('-map', `[${g.aLabel}]`, '-c:v', 'libx264', '-preset', quality === 'draft' ? 'veryfast' : preset, '-crf', quality === 'draft' ? '26' : '18',
+       '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-t', f(g.duration), '-movflags', '+faststart', '-progress', 'pipe:1', outFile);
+   }
+   return args;
+ }
+ 
+-export function runFfmpeg(args, duration, onProgress, attempt = 1) {
++export function runFfmpeg(args, duration, onProgress, attempt = 1, options = {}) {
++  const {command='ffmpeg',stallMs=45000}=options;
+   return new Promise((resolve, reject) => {
+-    const p = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'] });
+-    let err = '', stalled = false, last = Date.now();
+-    // ffmpeg very occasionally deadlocks on start; if it reports nothing for 45 s, kill it and try once more.
+-    const dog = setInterval(() => { if (Date.now() - last > 45000) { stalled = true; p.kill('SIGKILL'); } }, 2000);
+-    p.stdout.on('data', (d) => { last = Date.now(); const m = [...d.toString().matchAll(/out_time_(?:us|ms)=(\d+)/g)].pop(); if (m && onProgress && duration) onProgress(Math.min(1, Number(m[1]) / 1e6 / duration)); });
+-    p.stderr.on('data', (d) => { err = (err + d).slice(-6000); });
+-    p.on('error', (e) => { clearInterval(dog); reject(new Error('ffmpeg could not start: ' + e.message)); });
+-    p.on('close', (code) => {
++    const p = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'] });
++    let err = '', stalled = false, last = Date.now(), carry='', frame=-1,time=-1;
++    // FFmpeg emits progress packets even when no frames advance. Count actual
++    // encoded frames/output timestamps, never bytes arriving on stdout.
++    const dog = setInterval(() => { if (Date.now() - last > stallMs) { stalled = true; p.kill('SIGKILL'); } }, Math.max(25,Math.min(2000,stallMs/4)));
++    p.stdout.on('data', d => {
++      carry+=d.toString();const lines=carry.split('\n');carry=lines.pop();
++      for(const line of lines){
++        const [key,value]=line.trim().split('=');const n=Number(value);
++        if(!Number.isFinite(n))continue;
++        if(key==='frame'&&n>frame){frame=n;last=Date.now();}
++        if((key==='out_time_us'||key==='out_time_ms')&&n>time){time=n;last=Date.now();if(onProgress&&duration)onProgress(Math.min(1,Math.max(0,n/1e6/duration)));}
++      }
++    });
++    p.stderr.on('data', d => { err = (err + d).slice(-6000); });
++    p.on('error', e => { clearInterval(dog); reject(new Error('ffmpeg could not start: ' + e.message)); });
++    p.on('close', code => {
+       clearInterval(dog);
+-      if (stalled && attempt < 2) return runFfmpeg(args, duration, onProgress, attempt + 1).then(resolve, reject);
+-      if (stalled) return reject(new Error('ffmpeg stalled twice without making progress.'));
++      if (stalled && attempt < 2) return runFfmpeg(args, duration, onProgress, attempt + 1, options).then(resolve, reject);
++      if (stalled) return reject(new Error('ffmpeg stalled twice without advancing encoded frames or output time. Verified export windows are retained for retry.'));
+       code === 0 ? resolve() : reject(new Error(`ffmpeg failed (${code}): ${err.slice(-1800)}`));
+     });
+   });
+--- a/src/bounded-render.mjs
++++ b/src/bounded-render.mjs
+@@ -1,20 +1,28 @@
+ import fs from 'node:fs';
+ import path from 'node:path';
++import {createHash} from 'node:crypto';
+ import { buildGraph, ffmpegArgs, runFfmpeg } from './render.js';
+ import { projectDuration } from './project.js';
++import {probe} from './media.js';
++
++const hashFile=async file=>{const h=createHash('sha256');for await(const b of fs.createReadStream(file))h.update(b);return h.digest('hex');};
++const codeHash=createHash('sha256').update(fs.readFileSync(new URL('./render.js',import.meta.url))).update(fs.readFileSync(new URL('./bounded-render.mjs',import.meta.url))).digest('hex');
++const atomic=(file,data)=>{const tmp=file+'.'+process.pid+'.tmp';fs.writeFileSync(tmp,JSON.stringify(data),{mode:0o600});fs.renameSync(tmp,file);};
+ 
+ // Use the native timeline and cached text/effect rasters, but never decode the
+ // entire timeline concurrently. Fixed global windows avoid accumulating trim drift.
+ export async function renderBounded(project, options, onProgress = () => {}) {
+-  const { file, quality = 'final', rasters, effects, assetPath, loudnorm = true, windowSeconds = 5 } = options;
++  const { file, quality = 'final', rasters, effects, assetPath, loudnorm = true, windowSeconds = 5, checkpointDir, segmentCache } = options;
+   const duration = projectDuration(project);
+   if (!(duration > 0) || !(windowSeconds > 0)) throw new Error('Invalid render duration.');
+-  const temp = fs.mkdtempSync(path.join(path.dirname(file), '.frame-render-'));
++  const temp = checkpointDir || fs.mkdtempSync(path.join(path.dirname(file), '.frame-render-'));
++  fs.mkdirSync(temp,{recursive:true,mode:0o700});
++  if(segmentCache)fs.mkdirSync(segmentCache,{recursive:true,mode:0o700});
+   const partial = file.replace(/\.mp4$/i, '') + '.partial.mp4';
+   const framesPerWindow = Math.max(1, Math.floor(windowSeconds * project.fps));
+   const frameCount = Math.ceil(duration * project.fps);
+   const windows = Math.ceil(frameCount / framesPerWindow);
+-  const parts = [];
++  const parts = [];let reusedWindows=0;
+   try {
+     for (let i = 0; i < windows; i++) {
+       const start = i * framesPerWindow / project.fps;
+@@ -32,7 +40,29 @@
+       const audioRate = args.indexOf('-b:a'); if (audioRate >= 0) args.splice(audioRate, 2);
+       const movflags = args.indexOf('-movflags'); if (movflags >= 0) args.splice(movflags, 2);
+       args.splice(args.length - 1, 0, '-threads', '2', '-profile:v', 'high', '-level:v', '4.1');
+-      await runFfmpeg(args, end - start, progress => onProgress(.9 * (i + progress) / windows));
++      const sources=project.clips.filter(c=>c.kind!=='audio'&&c.asset&&c.start<end&&c.start+(c.out-c.in)/c.speed>start).map(c=>[c.asset,project.assets[c.asset]?.renderSha256]);
++      if(segmentCache&&sources.some(([,h])=>!h))throw new Error('Shared render cache requires verified source checksums.');
++      const fingerprint=createHash('sha256').update(JSON.stringify([codeHash,args.slice(0,-1),sources])).digest('hex');
++      const record=part+'.json';let valid=false;
++      if(checkpointDir)try{const saved=JSON.parse(fs.readFileSync(record,'utf8'));valid=saved.fingerprint===fingerprint&&saved.sha256===await hashFile(part);}catch{}
++      const shared=segmentCache&&path.join(segmentCache,fingerprint+'.mkv');
++      if(!valid&&shared)try{
++        const saved=JSON.parse(fs.readFileSync(shared+'.json','utf8'));
++        if(saved.fingerprint===fingerprint&&saved.sha256===await hashFile(shared)){
++          fs.copyFileSync(shared,part,fs.constants.COPYFILE_FICLONE);atomic(record,saved);valid=true;
++        }
++      }catch{}
++      if(!valid){
++        await runFfmpeg(args, end - start, progress => onProgress(.9 * (i + progress) / windows,{stage:'encoding',completed_windows:i,total_windows:windows,reused_windows:reusedWindows}));
++        const info=await probe(part);
++        const targetScale=quality==='draft'?.5:1;
++        if(info.width!==Math.round(project.width*targetScale/2)*2||info.height!==Math.round(project.height*targetScale/2)*2||Math.abs(info.duration-(end-start))>2/project.fps)throw new Error('Rendered window has invalid dimensions or duration.');
++        const saved={fingerprint,sha256:await hashFile(part),duration:info.duration};
++        if(checkpointDir)atomic(record,saved);
++        if(shared){const tmp=shared+'.'+process.pid+'.tmp';fs.copyFileSync(part,tmp,fs.constants.COPYFILE_FICLONE);fs.renameSync(tmp,shared);atomic(shared+'.json',saved);}
++      }
++      if(valid)reusedWindows++;
++      onProgress(.9*(i+1)/windows,{stage:'encoding',completed_windows:i+1,total_windows:windows,reused_window:valid,reused_windows:reusedWindows});
+       parts.push(part);
+     }
+     const list = path.join(temp, 'concat.txt');
+@@ -50,11 +80,17 @@
+     for (const input of audioGraph.inputs) args.push('-threads', '1', ...input);
+     args.push('-filter_complex', filters.join(';'), '-map', '0:v:0', '-map', `[${audioGraph.aLabel}]`, '-c:v', 'copy');
+     args.push('-c:a', 'aac', '-b:a', '192k', '-t', String(duration), '-movflags', '+faststart', '-progress', 'pipe:1', partial);
+-    await runFfmpeg(args, duration, progress => onProgress(.9 + .1 * progress));
++    await runFfmpeg(args, duration, progress => onProgress(.9 + .09 * progress,{stage:'audio',completed_windows:windows,total_windows:windows,reused_windows:reusedWindows}));
+     if (!fs.statSync(partial).size) throw new Error('The rendered output is empty.');
+     fs.renameSync(partial, file); onProgress(1);
++    if(segmentCache){
++      // A cache cannot consume the whole source-media volume. Job checkpoints
++      // remain separate, so evicting old reusable windows never loses recovery.
++      const entries=fs.readdirSync(segmentCache).filter(n=>/^[a-f0-9]{64}\.mkv$/.test(n)).map(n=>({file:path.join(segmentCache,n),...fs.statSync(path.join(segmentCache,n))})).sort((a,b)=>b.mtimeMs-a.mtimeMs);
++      let bytes=0;for(const e of entries){bytes+=e.size;if(bytes>512*1024*1024){fs.rmSync(e.file,{force:true});fs.rmSync(e.file+'.json',{force:true});}}
++    }
+   } finally {
+-    fs.rmSync(temp, { recursive: true, force: true });
++    if(!checkpointDir)fs.rmSync(temp, { recursive: true, force: true });
+     fs.rmSync(partial, { force: true });
+   }
+ }
+--- a/src/daemon.js
++++ b/src/daemon.js
+@@ -55,6 +55,7 @@
+ /** Backfill light preview proxies for big footage, one at a time in the background (never blocks the user). Renders still use the originals. */
+ let proxyChain = Promise.resolve();
+ function ensureProxies(p) {
++  if (process.env.FRAME_EXPORT_WORKER === '1') return;
+   for (const a of Object.values(p.assets || {})) {
+     if (a.kind !== 'video' || a.proxy || !a.path || Math.max(a.width || 0, a.height || 0) <= 1280 || !fs.existsSync(a.path)) continue;
+     const out = cacheFile(p, `${a.id}.proxy.mp4`);
+@@ -992,6 +993,20 @@
+     return [text(`${ok ? 'Done.' : 'Nothing to ' + (a.action || 'undo') + '.'}\n\n${describe(p)}`)];
+   },
+ 
++  async frame_record_export(a) {
++    const p=current(a.project_id);
++    if(!/^[0-9a-f-]{36}$/.test(a.job_id||''))throw new Error('Invalid export job.');
++    const root=process.env.FRAME_EXPORTS_DIR||path.resolve(HOME,'..','exports');
++    const job=JSON.parse(fs.readFileSync(path.join(root,'..','jobs',a.job_id+'.json'),'utf8'));
++    if(job.status!=='completed'||job.project_id!==p.id||path.basename(job.filename)!==job.filename)throw new Error('Export does not belong to this project or is not completed.');
++    const id='r_export_'+job.id.replaceAll('-','');if(p.renders.some(r=>r.id===id))return [text('Export is already recorded.')];
++    const file=path.join(root,job.id,job.filename);if(fs.statSync(file).size!==job.bytes)throw new Error('Export file size changed.');
++    p.renders.push({id,status:'done',progress:1,file,quality:job.quality,startedAt:job.started_at,endedAt:job.completed_at,timelineVersion:job.version,duration:job.duration,width:job.width,height:job.height,bytes:job.bytes});
++    appendProjectEvent(p,'render.completed',{render_id:id,job_id:job.id,quality:job.quality,duration:job.duration,bytes:job.bytes});
++    feed(p,{kind:'render',text:`Export complete · ${job.duration}s · ${(job.bytes/1e6).toFixed(1)} MB`,renderId:id,done:true});emit(p);
++    return [text('Export recorded.')];
++  },
++
+   async frame_render(a) {
+     const p = current(a.project_id);
+     if (p.paused) return [text('Not rendered.')];
+@@ -1017,7 +1032,17 @@
+     feed(p, { kind: 'render', text: `Rendering ${quality} MP4 · ${round(D, 2)}s · ${g.inputs.length} inputs through ffmpeg`, why: a.why, renderId: r.id }); emit(p);
+     let lastEmit = 0;
+     try {
+-      await renderBounded(pv, { file, quality, rasters: p.rasters, effects: fx.drawn, assetPath: assetPath(p), loudnorm: a.loudnorm !== false }, (pr) => { r.progress = pr; if (Date.now() - lastEmit > 300) { lastEmit = Date.now(); emit(p); } });
++      if ((a.checkpoint_dir || a.progress_file || a.segment_cache) && process.env.FRAME_EXPORT_WORKER !== '1') throw new Error('Checkpoint controls are internal to an isolated export worker.');
++      await renderBounded(pv, { file, quality, rasters: p.rasters, effects: fx.drawn, assetPath: assetPath(p), loudnorm: a.loudnorm !== false, checkpointDir: a.checkpoint_dir, segmentCache:a.segment_cache }, (pr, detail = {}) => {
++        if(a.progress_file)pr=Math.min(.98,pr*.98);
++        r.progress = pr;
++        if (a.progress_file) {
++          const f=a.progress_file,tmp=f+'.'+process.pid+'.tmp';
++          let prev={};try{prev=JSON.parse(fs.readFileSync(f,'utf8'));}catch{}
++          fs.writeFileSync(tmp,JSON.stringify({...prev,...detail,progress:pr,heartbeat_at:Date.now(),last_progress_at:pr>=(prev.progress||0)+.00001?Date.now():prev.last_progress_at||Date.now()}));fs.renameSync(tmp,f);
++        }
++        if (Date.now() - lastEmit > 300) { lastEmit = Date.now(); emit(p); }
++      });
+       const info = await media.probe(file); const loud = await media.loudness(file);
+       Object.assign(r, { status: 'done', progress: 1, endedAt: Date.now(), duration: info.duration, width: info.width, height: info.height, bytes: fs.statSync(file).size, loudness: loud });
+       p.status = { state: 'done', label: 'Render complete' };
+@@ -1058,7 +1083,7 @@
+   },
+ };
+ 
+-const MUTATING = new Set(['frame_pack', 'frame_import', 'frame_edit', 'frame_cut_silence', 'frame_render', 'frame_step', 'frame_transcribe', 'frame_camera_move', 'frame_cutout']);
++const MUTATING = new Set(['frame_pack', 'frame_import', 'frame_edit', 'frame_cut_silence', 'frame_render', 'frame_record_export', 'frame_step', 'frame_transcribe', 'frame_camera_move', 'frame_cutout']);
+ let chain = Promise.resolve();
+ async function callTool(name, args) {
+   // Read only committed project data, without switching projects, draining the
+@@ -1236,7 +1261,7 @@
+   server.on('error', (e) => { console.error(e.code === 'EADDRINUSE' ? `Frame is already running on port ${PORT}.` : e.message); process.exit(1); });
+   server.listen(PORT, '127.0.0.1', () => console.error(`Frame ${VERSION} · ${BASE} · data in ${HOME}`));
+   // Build the on-device speech tool in the background at start, so the first import doesn't wait for the compile.
+-  media.transcriber().then((t) => console.error(`transcripts: ${t ? t.label : 'no engine (macOS 26 + swiftc, or Whisper)'}`)).catch(() => {});
++  if(process.env.FRAME_EXPORT_WORKER !== '1') media.transcriber().then((t) => console.error(`transcripts: ${t ? t.label : 'no engine (macOS 26 + swiftc, or Whisper)'}`)).catch(() => {});
+   setInterval(() => { for (const c of clients) c.write(': keepalive\n\n'); }, 20000).unref();
+   // A generator that died without saying so: drop its tile after two silent minutes.
+   setInterval(() => { let gone = 0; for (const [id, j] of genJobs) if (Date.now() - j.updatedAt > 120000) { genJobs.delete(id); genPreview.delete(id); gone++; } if (gone) emitGen(true); }, 15000).unref();
+--- a/src/remote-studio.js
++++ b/src/remote-studio.js
+@@ -1,5 +1,6 @@
+ import { VERSION } from './util.js';
+ import { timelineRevision } from './workflows.js';
++import {createRenderService} from './render-jobs.mjs';
+ // FRAME remote studio: an authenticated, single-owner remote MCP server (Streamable HTTP, JSON responses) for
+ // hosts such as ChatGPT. Every edit goes through the existing Frame daemon — the same engine, timeline and
+ // ffmpeg graph as the local editor. Started by `frame remote` (src/remote-run.js).
+@@ -50,6 +51,7 @@
+   tool('frame_preview', 'Look at frames', 'See the actual composited frame(s) of the timeline at given times — the same pixels the export will have. Use it to check framing and captions.', { ...pid, time: { type: 'number', minimum: 0 }, times: { type: 'array', items: { type: 'number', minimum: 0 }, maxItems: 4 } }, ['project_id'], { readOnly: true, invoking: 'Drawing the frame', invoked: 'Frame ready' }),
+   tool('frame_preview_video', 'Preview video', 'Open FRAME Studio for live playback of the current timeline from its source previews.', pid, ['project_id'], { readOnly: true, ui: true, invoking: 'Opening live preview', invoked: 'Live preview' }),
+   tool('frame_render_start', 'Export MP4', 'Export the timeline to an MP4 (final = full resolution, draft = half). Returns a job_id at once; poll frame_render_status for the download link.', { ...pid, quality: { type: 'string', enum: ['draft', 'final'] } }, ['project_id'], { invoking: 'Starting the export', invoked: 'Export started' }),
++  tool('frame_render_cancel', 'Cancel export', 'Cancel one export without changing footage or the timeline. Completed windows remain available for a later retry.', {job_id:str}, ['job_id'], {invoking:'Cancelling export',invoked:'Export cancelled'}),
+   tool('frame_render_status', 'Export status', 'Read an export job\'s status; when completed it includes a temporary download link for the MP4.', { job_id: str }, ['job_id'], { readOnly: true }),
+   tool('frame_events', 'Project events', 'Read persisted import and export events after a cursor (FRAME-specific replay; not native MCP events).', { ...pid, cursor: str, limit: int(1, 100) }, ['project_id'], { readOnly: true }),
+   tool('frame_list_skills', 'List editing skills', 'List the editing skills (house styles and workflows) installed in FRAME. Read the relevant one with frame_read_skill before planning an edit.', {}, [], { readOnly: true }),
+@@ -100,7 +102,7 @@
+   }
+ }
+ 
+-export function createRemoteStudio({ root, publicUrl, auth, token, callEngine, readProject, projectsDir, appHtml, resizeImage, inbox, skills, origins = [], routePrefix = '', uploadLink = null, production = null, log = () => {} }) {
++export function createRemoteStudio({ root, publicUrl, auth, token, callEngine, readProject, projectsDir, appHtml, resizeImage, inbox, skills, origins = [], routePrefix = '', uploadLink = null, production = null, renderJobs = null, log = () => {} }) {
+   assert(!routePrefix || /^\/t\/[0-9a-f-]{36}$/.test(routePrefix), 'Invalid tenant route');
+   assert(path.isAbsolute(root), 'An absolute isolated workspace path is required');
+   assert(/^https?:\/\/[^/]+$/.test(publicUrl || ''), 'publicUrl must be an origin such as https://frame.example.com');
+@@ -132,6 +134,15 @@
+   // Picture = video/image clips on V tracks. Audio or captions running past it end the export on black.
+   const pictureEnd = (p) => Math.max(0, ...p.clips.filter((c) => /^V/.test(c.track) && ['video', 'image'].includes(c.kind)).map(clipEnd));
+   const overhang = (p) => { const e = pictureEnd(p); return e ? p.clips.filter((c) => !(/^V/.test(c.track) && ['video', 'image'].includes(c.kind)) && clipEnd(c) > e + 0.04) : []; };
++  function exportResult(j) {
++    const s=publicJob(j);
++    if(j.status==='completed'){s.download_url=signed(`/exports/${j.id}`,EXPORT_TTL);s.expires_in_s=EXPORT_TTL;}
++    return ok(`Export ${j.status}${j.stage?' — '+j.stage:''}${j.progress!==undefined?' · '+Math.floor(j.progress*100)+'%':''}${j.measured?' — '+j.measured:''}${s.download_url?'\nDownload: '+s.download_url:''}${j.error?'\n'+j.error:''}`,s,studioMeta(getProject(j.project_id)));
++  }
++  function publicJob(j) {
++    const keys=['project_id','status','quality','version','rev','stage','progress','completed_windows','total_windows','reused_windows','heartbeat_at','last_progress_at','elapsed_seconds','queue_position','cpu_steal_percent','error','bytes','measured','reused','output_sha256'];
++    return {job_id:j.id,...Object.fromEntries(keys.filter(k=>j[k]!==undefined).map(k=>[k,j[k]]))};
++  }
+   function studioMeta(p) {
+     const pick=(o,keys)=>Object.fromEntries(keys.filter(k=>o[k]!==undefined).map(k=>[k,o[k]]));
+     const redact=t=>String(t||'').replace(/(?:\/Users\/|\/home\/|\/tmp\/|\/var\/)[^\s"']+/g,'[local file]');
+@@ -143,9 +154,16 @@
+       const rendition = kind === 'media' ? (hasProxy(p, a) ? 'proxy' : 'original') : kind;
+       files[`/${kind}/${p.id}/${a.id}`]=signed(`/media/file/${p.id}/${rendition}/${a.id}`);
+     }
+-    const jobs={};for(const name of fs.readdirSync(dirs.jobs)){try{const j=read(path.join(dirs.jobs,name));if(j.project_id===p.id&&j.status==='completed'){const r=p.renders.find(r=>r.file&&path.basename(r.file)===j.filename);if(r){jobs[r.id]=j.id;files[`/render/${p.id}/${r.id}`]=signed(`/exports/${j.id}`);}}}catch{}}
+-    const latestExport = fs.readdirSync(dirs.jobs).map(name=>{try{return read(path.join(dirs.jobs,name));}catch{return null;}}).filter(j=>j?.project_id===p.id).sort((a,b)=>b.created_at-a.created_at)[0];
+-    return {latestExport:latestExport?{...pick(latestExport,['id','project_id','status','quality','version','rev','error']),job_id:latestExport.id,...(latestExport.status==='completed'?{download_url:signed(`/exports/${latestExport.id}`,EXPORT_TTL)}:{})}:null,studio:snapshot(p),editor,projects:listProjects().map(x=>({id:x.project_id,name:x.name})),media:{state:signed(`/media/state/${p.id}`),preview:duration(p)?signed(`/media/preview/${p.id}/${rev(p)}.mp4`):null,files},exportJobs:jobs,publicUrl};
++    const jobs={},projectJobs=exports.list().filter(j=>j.project_id===p.id).sort((a,b)=>a.created_at-b.created_at);
++    // Reconcile legacy engine cards without rewriting a concurrently edited project.
++    editor.renders=editor.renders.map(r=>{const native=p.renders.find(n=>n.id===r.id),j=projectJobs.find(j=>native?.file?.includes('/'+j.id+'/'));return j&&j.status!=='working'?{...r,status:j.status==='completed'?'done':j.status,progress:j.progress??r.progress}:r;});
++    for(const j of projectJobs){
++      let r=p.renders.find(r=>r.file?.includes('/'+j.id+'/'));
++      if(j.schema===1&&!r){r={id:'r_export_'+j.id.replaceAll('-',''),status:j.status==='completed'?'done':j.status==='working'?'rendering':j.status,quality:j.quality,progress:j.progress||0,stage:j.stage,duration:j.duration,width:j.width,height:j.height,bytes:j.bytes};editor.renders.push(r);}
++      if(r&&j.status==='completed'){jobs[r.id]=j.id;files[`/render/${p.id}/${r.id}`]=signed(`/exports/${j.id}`);}
++    }
++    const latestExport=projectJobs.at(-1);
++    return {latestExport:latestExport?{...publicJob(latestExport),...(latestExport.status==='completed'?{download_url:signed(`/exports/${latestExport.id}`,EXPORT_TTL)}:{})}:null,studio:snapshot(p),editor,projects:listProjects().map(x=>({id:x.project_id,name:x.name})),media:{state:signed(`/media/state/${p.id}`),preview:duration(p)?signed(`/media/preview/${p.id}/${rev(p)}.mp4`):null,files},exportJobs:jobs,publicUrl};
+   }
+   function projectResult(p, said) {
+     const s = snapshot(p);
+@@ -185,10 +203,9 @@
+     return file;
+   }
+ 
+-  // Restart recovery is explicit; never silently replay a possibly completed render.
+-  for (const name of fs.readdirSync(dirs.jobs)) { if (!/^[0-9a-f-]+\.json$/.test(name)) continue; const file = path.join(dirs.jobs, name), j = read(file); if (['queued', 'working'].includes(j.status)) atomic(file, { ...j, status: 'interrupted' }); }
+-  let renderQueue = Promise.resolve();
+-  const getJob = (id) => { assert(uuid(id), 'Invalid job_id'); assert(fs.existsSync(jobFile(id)), 'Job not found'); return read(jobFile(id)); };
++  const ownedExports=renderJobs?null:createRenderService({root,log});
++  const exports=renderJobs||ownedExports.forTenant(root,projectsDir);
++  const getJob=id=>exports.status(id);
+   const listProjects = () => {
+     if (!projectsDir || !fs.existsSync(projectsDir)) return [];
+     return fs.readdirSync(projectsDir).filter((d) => projectId(d)).map((d) => { try { return readProject(d); } catch { return null; } }).filter(Boolean)
+@@ -374,36 +391,12 @@
+         }
+         case 'frame_render_start': {
+           assert(p.clips.length, 'The timeline is empty');
+-          const quality = a.quality || 'final', revision = rev(p);
+-          for (const name of fs.readdirSync(dirs.jobs)) {
+-            let existing; try { existing = read(path.join(dirs.jobs, name)); } catch { continue; }
+-            if (existing.project_id === p.id && existing.rev === revision && existing.quality === quality && ['queued','working','completed'].includes(existing.status)) {
+-              if (existing.status === 'completed' && !fs.existsSync(path.join(dirs.exports, existing.id, existing.filename))) continue;
+-              return ok(`Reusing ${existing.status} export for this unchanged edit.`, { job_id: existing.id, project_id:p.id, status:existing.status, quality, reused:true, ...(existing.status==='completed'?{download_url:signed(`/exports/${existing.id}`,EXPORT_TTL),expires_in_s:EXPORT_TTL}:{}) });
+-            }
+-          }
+-          const id = randomUUID(), job = { id, project_id: p.id, version: p.version, rev: revision, status: 'queued', quality, created_at: Date.now() };
+-          const dir = path.join(dirs.exports, id); fs.mkdirSync(dir, { mode: 0o700 }); atomic(jobFile(id), job);
+-          const run = async () => {
+-            try {
+-              atomic(jobFile(id), { ...job, status: 'working', started_at: Date.now() });
+-              const r = checked(await callEngine('frame_render', { project_id: p.id, quality: job.quality, output_dir: dir }));
+-              const files = fs.readdirSync(dir).filter((f) => f.endsWith('.mp4'));
+-              assert(files.length === 1 && fs.statSync(path.join(dir, files[0])).size > 0 && /Rendered:/.test(textOf(r)), 'No verified render file');
+-              const measured = textOf(r).match(/Measured: ([^\n]+)/)?.[1];
+-              atomic(jobFile(id), { ...job, status: 'completed', filename: files[0], bytes: fs.statSync(path.join(dir, files[0])).size, measured, completed_at: Date.now() });
+-            } catch (e) { atomic(jobFile(id), { ...job, status: 'failed', error: String(e.message || 'Render failed').slice(0, 300) }); }
+-          };
+-          renderQueue = renderQueue.then(run, run);
+-          const warn = overhang(p).length ? ' ⚠ Audio or captions run past the last picture, so the MP4 will end on black; frame_fit_to_picture fixes that.' : '';
+-          return ok(`Export queued (${job.quality}). Poll frame_render_status with job_id ${id}.${warn}`, { job_id: id, status: 'queued', quality: job.quality, ...(warn ? { warning: warn.trim() } : {}) });
+-        }
+-        case 'frame_render_status': {
+-          const j = getJob(a.job_id);
+-          const s = { job_id: j.id, project_id: j.project_id, status: j.status, quality: j.quality, version: j.version, ...(j.measured ? { measured: j.measured } : {}), ...(j.bytes ? { bytes: j.bytes } : {}), ...(j.error ? { error: j.error } : {}),
+-            ...(j.status === 'completed' ? { download_url: signed(`/exports/${j.id}`, EXPORT_TTL), expires_in_s: EXPORT_TTL } : {}) };
+-          return ok(`Export ${j.status}${j.measured ? ` — ${j.measured}` : ''}${s.download_url ? `\nDownload (temporary link, 1 h): ${s.download_url}` : ''}${j.error ? `\n${j.error}` : ''}`, s);
+-        }
++          assert(!p.paused,'The project is paused. Resume it before exporting.');
++          const j=exports.submit(p,a.quality||'final');
++          return exportResult(j);
++        }
++        case 'frame_render_cancel': return exportResult(await exports.cancel(a.job_id));
++        case 'frame_render_status': return exportResult(getJob(a.job_id));
+         case 'frame_events': { const r = checked(await callEngine('frame_events', { project_id: p.id, ...(a.cursor === undefined ? {} : { cursor: a.cursor }), ...(a.limit === undefined ? {} : { limit: a.limit }) })); const data = JSON.parse(textOf(r)); return ok(`Project event page: ${data.events.length} events.`, data); }
+         case 'frame_list_skills': { const list = skills ? skills.summary() : []; return ok(list.length ? JSON.stringify(list) : 'No editing skills are installed.', { skills: list }); }
+         case 'frame_read_skill': { assert(skills, 'No editing skills are installed'); const s = skills.readByName(a.name, a.file || 'SKILL.md'); return ok(s.text, { skill: s.skill, file: s.file, uri: s.uri }); }
+@@ -539,6 +532,7 @@
+     } catch (e) { if (!res.headersSent) json(res, e.httpCode || 400, { error: e.message }, url.pathname.startsWith('/media/') || url.pathname.startsWith('/exports/') ? CORS : {}); else res.destroy(); }
+   });
+   server.requestTimeout = 0; server.headersTimeout = 60000;
++  if(ownedExports)server.once('close',()=>void ownedExports.stop());
+   return server;
+ }
+ 
+--- a/src/hosted-run.js
++++ b/src/hosted-run.js
+@@ -1,3 +1,4 @@
++import {createRenderService} from './render-jobs.mjs';
+ import {createCaptureAutomation} from './capture-automation.js';
+ import {createCaptureUpload} from './capture-upload.js';
+ import { servePublic } from './public-pages.js';
+@@ -42,6 +43,9 @@
+   if (allowLocalTesting && !(bind === '127.0.0.1' && origin.protocol === 'http:' && origin.hostname === '127.0.0.1')) throw new Error('Local testing requires loopback HTTP');
+   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+   const accounts = createAccounts(root);
++  const renderService=createRenderService({root,log,onComplete:async(dir,j)=>{const r=await callEngine(tenant(path.basename(dir)).engine,'frame_record_export',{project_id:j.project_id,job_id:j.id});if(r.isError)throw new Error(r.content?.[0]?.text||'Export history could not be updated.');}});
++  const tenantDir=path.join(root,'tenants');
++  if(fs.existsSync(tenantDir))for(const id of fs.readdirSync(tenantDir))if(/^[0-9a-f-]{36}$/.test(id)&&accounts.exists(id))renderService.forTenant(path.join(tenantDir,id),path.join(tenantDir,id,'engine','projects'));
+   const { FRAME_DRIVE_CLIENT_ID: clientId, FRAME_DRIVE_CLIENT_SECRET: clientSecret } = process.env;
+   const openDrive = productionDrive || (clientId && clientSecret && createProductionDrive({
+     credentialsDir: path.join(root, 'drive-credentials'), clientId, clientSecret,
+@@ -83,8 +87,8 @@
+     if (tenants.size >= maxTenants) throw Object.assign(new Error('FRAME is at capacity; please retry later'), { httpCode: 503 });
+     const dir = path.join(root, 'tenants', id), home = path.join(dir, 'engine'), inboxDir = path.join(dir, 'inbox');
+     fs.mkdirSync(path.join(inboxDir, 'data', 'records'), { recursive: true, mode: 0o700 });
+-    const engine = engineClient({ port: nextPort++, home, env: { FRAME_DRIVE_CLIENT_ID: undefined, FRAME_DRIVE_CLIENT_SECRET: undefined, FRAME_INBOX_DIR: inboxDir, FRAME_APPROVED_DIR: path.join(dir, 'approved'), FRAME_PROFILES: path.join(dir, 'profiles'), FRAME_WORKFLOWS_DIR: path.join(dir, 'workflows') } });
+-    const studio = createRemoteStudio({ root: dir, publicUrl, routePrefix: '/t/' + id, callEngine: (name, args) => callEngine(engine, name, args),
++    const engine = engineClient({ port: nextPort++, home, env: { FRAME_DRIVE_CLIENT_ID: undefined, FRAME_DRIVE_CLIENT_SECRET: undefined, FRAME_INBOX_DIR: inboxDir, FRAME_APPROVED_DIR: path.join(dir, 'approved'), FRAME_EXPORTS_DIR:path.join(dir,'exports'), FRAME_PROFILES: path.join(dir, 'profiles'), FRAME_WORKFLOWS_DIR: path.join(dir, 'workflows') } });
++    const studio = createRemoteStudio({ root: dir, renderJobs:renderService.forTenant(dir,path.join(home,'projects')), publicUrl, routePrefix: '/t/' + id, callEngine: (name, args) => callEngine(engine, name, args),
+       auth: { handle: async () => false, verify: (req) => auth.verify(req)?.subject === id, challenge: auth.challenge },
+       readProject: (pid) => JSON.parse(fs.readFileSync(path.join(home, 'projects', pid, 'project.json'), 'utf8')), projectsDir: path.join(home, 'projects'),
+       inbox: createInbox({ dir: inboxDir }), skills: createSkills({ dirs: [path.join(REPO, 'skills'), path.join(dir, 'workflows', 'skills')], log }),
+@@ -223,7 +227,7 @@
+   });
+   server.requestTimeout = 120000; server.headersTimeout = 30000;
+   await new Promise((resolve, reject) => server.once('error', reject).listen(port, bind, resolve));
+-  return { server, auth, accounts, tenant, stop: async () => { captureAutomation.stop(); server.closeAllConnections(); await new Promise((r) => server.close(r)); for (const t of tenants.values()) t.engine.stop(); await Promise.all([uploads?.stop(), production.stop()]); } };
++  return { server, auth, accounts, tenant, stop: async () => { captureAutomation.stop(); await renderService.stop(); server.closeAllConnections(); await new Promise((r) => server.close(r)); for (const t of tenants.values()) t.engine.stop(); await Promise.all([uploads?.stop(), production.stop()]); } };
+ }
+ 
+ if (process.argv[1] === fileURLToPath(import.meta.url)) {
+--- a/ui/remote-bridge.js
++++ b/ui/remote-bridge.js
+@@ -18,7 +18,12 @@
+   function showExport(){
+     const busy=renderStarting||['queued','working'].includes(job?.status),button=document.querySelector('#render');button.disabled=busy;button.textContent=busy?'Rendering…':'Render';
+     exportPanel.hidden=!job&&!renderStarting;exportPanel.replaceChildren();if(!job&&!renderStarting)exportPanel.textContent='Tap Render to create your MP4. Your download will appear here.';
+-    if(renderStarting||busy)exportPanel.textContent='Rendering your MP4… You can keep editing. Please wait for Download MP4.';
++    if(renderStarting||busy){
++      const percent=Math.floor((job?.progress||0)*100),stage=(job?.stage||'queued').replaceAll('_',' ');
++      exportPanel.textContent=renderStarting?'Starting export…':`${stage} · ${percent}%${job?.total_windows?` · ${job.completed_windows||0}/${job.total_windows} segments`:''}${job?.queue_position?` · queue ${job.queue_position}`:''}. You can keep editing.`;
++      if(job?.job_id){const cancel=document.createElement('button');cancel.textContent='Cancel export';cancel.onclick=async()=>{cancel.disabled=true;try{await call('frame_render_cancel',{job_id:job.job_id});}catch(e){document.querySelector('#connectionNote').textContent=e.message;cancel.disabled=false;}};exportPanel.append(cancel);}
++      if(job?.cpu_steal_percent>50){const note=document.createElement('small');note.textContent='The server is waiting for CPU capacity; your completed segments are saved.';exportPanel.append(note);}
++    }
+     else if(job?.status==='completed'&&job.download_url){exportPanel.textContent='Your MP4 is ready.';const a=document.createElement('a');a.id='downloadExport';a.textContent='Download MP4';a.href=job.download_url;a.onclick=e=>{e.preventDefault();open(job.download_url)};exportPanel.append(a);const hint=document.createElement('small');hint.textContent='On iPhone, open the file, then use Share to Save Video or Save to Files.';exportPanel.append(hint);}
+     else if(job)exportPanel.textContent='Export '+job.status+(job.error?': '+job.error:'');
+   }
+--- a/package.json
++++ b/package.json
+@@ -1,7 +1,7 @@
+ {
+   "name": "frame-mcp",
+-  "version": "1.7.0-hosted.20",
+-  "description": "Frame — the live editing room for Claude. Every cut, grade, caption and render Claude makes shows up on a real timeline you can watch, steer and edit by hand.",
++  "version": "1.7.0-hosted.21",
++  "description": "Frame \u2014 the live editing room for Claude. Every cut, grade, caption and render Claude makes shows up on a real timeline you can watch, steer and edit by hand.",
+   "type": "module",
+   "bin": {
+     "frame": "bin/frame.js",
+@@ -24,9 +24,10 @@
+   ],
+   "scripts": {
+     "start": "node bin/frame.js serve",
+-    "test": "node test/smoke.js",
++    "test": "node --test --test-concurrency=1 test/render-jobs.test.mjs",
+     "hosted": "node bin/frame.js hosted",
+-    "test:hosted": "node --test test/hosted.test.js"
++    "test:hosted": "npm test",
++    "benchmark:render": "node scripts/benchmark.mjs"
+   },
+   "keywords": [
+     "mcp",
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -1,12 +1,12 @@
+ {
+   "name": "frame-mcp",
+-  "version": "1.7.0-hosted.20",
++  "version": "1.7.0-hosted.21",
+   "lockfileVersion": 3,
+   "requires": true,
+   "packages": {
+     "": {
+       "name": "frame-mcp",
+-      "version": "1.7.0-hosted.20",
++      "version": "1.7.0-hosted.21",
+       "license": "MIT",
+       "dependencies": {
+         "@aws-sdk/client-s3": "3.958.0",

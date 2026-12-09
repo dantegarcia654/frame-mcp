@@ -195,3 +195,7 @@ Environment: `FRAME_PORT` (default 4747), `FRAME_HOME` (default `~/.frame`), `FR
 ## License
 
 MIT
+
+## Hosted service source
+
+The deployed account-isolated Cloud runtime and its guarded deployment/test instructions are maintained in [the pinned hosted release package](launch/frame-cloud-durable-render/README.md). The root runtime remains the local editor.
