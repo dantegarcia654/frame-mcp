@@ -1,0 +1,95 @@
+--- a/src/remote-studio.js
++++ b/src/remote-studio.js
+@@ -1,3 +1,4 @@
++import { enhanceTools, validateSchema, JOURNEY_GUIDANCE, setupGuidance } from './remote-schemas.js';
+ import { VERSION } from './util.js';
+ import { timelineRevision } from './workflows.js';
+ import {createRenderService} from './render-jobs.mjs';
+@@ -67,9 +68,7 @@
+  tool('frame_run_workflow','Run editing skill','Run a saved slash command through the shared engine in one undoable batch. Read the current project and pass its rev to protect manual changes. Recognize /cut_deadspace and other saved command names in chat; no shell code or invented edits.',{...pid,name:str,expected_rev:str,selected:str},['project_id','name','expected_rev'],{})
+ );
+
+-const INSTRUCTIONS = `FRAME is a real video editor running on the owner's own computer. You edit their actual footage on a real timeline, and every result (preview frames, preview video, MP4) is measured, not imagined.
+-Workflow: frame_list_skills → frame_read_skill (follow the owner's house style) → frame_list_footage → frame_create_project → frame_import_footage → open frame_studio once so the owner watches the edit live → build the cut (frame_add_clip, frame_trim_clip, frame_add_text, …) → check with frame_preview → apply the owner's revisions on the SAME project → frame_render_start (final) and give the download link from frame_render_status.
+-For a slash command such as /cut_deadspace, call frame_list_workflows, read frame_project_state, and frame_run_workflow with the current rev. Saved skills persist across chats. Use frame_save_workflow when the owner asks to remember a repeatable sequence or style. Always pass the explicit project_id. Footage is referred to by footage_id and asset IDs, never file paths. Every edit can be undone (frame_undo). Do not claim a render succeeded until frame_render_status says completed.`;
++const INSTRUCTIONS = `FRAME edits real footage on a shared timeline. For a new project, read relevant installed instructions, list footage, create a project, import ready footage, open frame_studio, and build the cut. Always pass project_id. Use footage/asset/clip IDs from tool results, never server paths. Apply revisions on the same project; timeline edits support frame_undo. Do not save project-specific corrections as preferences without explicit user intent.`;
+
+ const ok = (text, structuredContent, _meta) => ({ content: [{ type: 'text', text }], ...(structuredContent ? { structuredContent } : {}), ...(_meta ? { _meta } : {}) });
+ const bad = (message) => ({ content: [{ type: 'text', text: message }], isError: true });
+@@ -84,26 +83,9 @@
+ const TEXT_Y = { top: 0.16, middle: 0.5, bottom: 0.72 };
+ const clipEnd = (c) => c.start + (c.kind === 'text' || c.kind === 'image' || c.kind === 'effect' ? (c.duration ?? (c.out - c.in)) : (c.out - c.in) / (c.speed || 1));
+
+-function validate(def, a) {
+-  assert(a && typeof a === 'object' && !Array.isArray(a), 'Arguments must be an object');
+-  const props = def.inputSchema.properties;
+-  for (const k of Object.keys(a)) assert(Object.hasOwn(props, k), `Unexpected argument "${k}"`);
+-  for (const k of def.inputSchema.required) assert(a[k] !== undefined, `Missing ${k}`);
+-  for (const [k, v] of Object.entries(a)) {
+-    const s = props[k];
+-    if (s.type === 'string') assert(typeof v === 'string' && v.length <= (s.maxLength ?? 400) && v.length >= (s.minLength ?? 0), `Invalid ${k}`);
+-    else if (s.type === 'integer') assert(Number.isSafeInteger(v), `Invalid ${k}`);
+-    else if (s.type === 'number') assert(typeof v === 'number' && Number.isFinite(v), `Invalid ${k}`);
+-    else if (s.type === 'boolean') assert(typeof v === 'boolean', `Invalid ${k}`);
+-    else if (s.type === 'array') { assert(Array.isArray(v) && v.length >= (s.minItems ?? 0) && v.length <= (s.maxItems ?? 100), `Invalid ${k}`); for (const x of v) assert(s.items.type === 'string' ? typeof x === 'string' && x.length <= 100 : typeof x === 'number' && Number.isFinite(x) && x >= (s.items.minimum ?? -Infinity), `Invalid ${k}`); }
+-    if (s.enum) assert(s.enum.includes(v), `Invalid ${k}: use one of ${s.enum.join(', ')}`);
+-    if (s.minimum !== undefined) assert(v >= s.minimum, `${k} must be at least ${s.minimum}`);
+-    if (s.maximum !== undefined) assert(v <= s.maximum, `${k} must be at most ${s.maximum}`);
+-    if (s.exclusiveMinimum !== undefined) assert(v > s.exclusiveMinimum, `${k} must be more than ${s.exclusiveMinimum}`);
+-  }
+-}
+-
+-export function createRemoteStudio({ root, publicUrl, auth, token, callEngine, readProject, projectsDir, appHtml, resizeImage, inbox, skills, origins = [], routePrefix = '', uploadLink = null, production = null, renderJobs = null, log = () => {} }) {
++function validate(def, a) { validateSchema(def.inputSchema, a); }
++
++export function createRemoteStudio({ root, publicUrl, auth, token, callEngine, readProject, projectsDir, appHtml, resizeImage, inbox, skills, origins = [], routePrefix = '', uploadLink = null, uploadLimits, production = null, renderJobs = null, log = () => {} }) {
+   assert(!routePrefix || /^\/t\/[0-9a-f-]{36}$/.test(routePrefix), 'Invalid tenant route');
+   assert(path.isAbsolute(root), 'An absolute isolated workspace path is required');
+   assert(/^https?:\/\/[^/]+$/.test(publicUrl || ''), 'publicUrl must be an origin such as https://frame.example.com');
+@@ -220,7 +202,7 @@
+       .sort((a, b) => String(b.updated).localeCompare(String(a.updated)));
+   };
+
+-  const toolDefs = [...TOOLS];
++  let toolDefs = [...TOOLS];
+   if (uploadLink) toolDefs.push(tool('frame_upload_footage', 'Upload footage',
+     'Get a private, expiring upload page for this account’s FRAME library. Open the URL and choose a video, then use frame_list_footage. Never request local filesystem paths.', {}, [], {}));
+   if (production) toolDefs.push(
+@@ -242,9 +224,9 @@
+   if (production?.uploadLink) toolDefs.push(tool('frame_upload_production_package', 'Upload project source ZIP',
+     'Get a private, single-use ZIP upload page for this project. Saves editable source, artwork, manifests and renders as a persistent production package without changing the timeline. After upload, list and read the project production packages to verify storage.',
+     pid, ['project_id'], {}));
+-  const instructions = uploadLink
+-    ? INSTRUCTIONS.replace("running on the owner's own computer", 'running as an account-isolated hosted service') + '\nNew footage: call frame_upload_footage to get a private upload page, let the user choose their video, then frame_list_footage. Accounts do not share footage, projects, exports or personal workflows. Never ask the user to locate a path on the server or approve a code on an operator’s computer.'
+-    : INSTRUCTIONS;
++  toolDefs = enhanceTools(toolDefs, {legacyWorkflows:true});
++  const instructions = setupGuidance({hosted:!!uploadLink,publicUrl,uploadLimits}) + '\n' + JOURNEY_GUIDANCE + '\n' + INSTRUCTIONS;
++
+   async function toolCall(name, a) {
+     try {
+       const def = toolDefs.find((t) => t.name === name);
+--- a/src/workflows.js
++++ b/src/workflows.js
+@@ -1,3 +1,4 @@
++import { LEGACY_WORKFLOW_SCHEMA, validateSchema } from './remote-schemas.js';
+ // Personal, versioned editing skills. JSON steps are data, never executable code.
+ import fs from 'node:fs';
+ import path from 'node:path';
+@@ -22,6 +23,7 @@
+   }
+   if(s.type==='effect'&&(!/^[a-z][a-z0-9_]*$/.test(s.effect||'')||!(s.duration>0&&s.duration<=300)))throw new Error('An effect needs its type and duration (up to 300 seconds).');
+  }
++ validateSchema(LEGACY_WORKFLOW_SCHEMA,w,'workflow');
+  if(JSON.stringify(w).length>100000)throw new Error('Skill is too large.');
+ }
+ export function workflowOps(w,p,{selected}={}){
+--- a/src/hosted-run.js
++++ b/src/hosted-run.js
+@@ -100,6 +100,7 @@
+         importDrive: (source, projectId, role) => production.importDrive(id, source, projectId, role),
+         uploadLink: (projectId) => packageUploads.link(id, projectId),
+       },
++      uploadLimits: uploads ? `${multipartMaxBytes / 1024 ** 3} GiB per file and ${multipartLibraryBytes / 1024 ** 3} GiB of source footage per account` : `${maxUploadBytes / 1024 ** 2} MiB per file and ${maxLibraryBytes / 1024 ** 3} GiB of source footage per account`,
+       uploadLink: () => uploadLink(id), resizeImage, appHtml: buildStudio(REPO), log });
+     const t = { engine, studio, inboxDir }; tenants.set(id, t); return t;
+   }
