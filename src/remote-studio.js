@@ -1,3 +1,4 @@
+import { enhanceTools, validateSchema, JOURNEY_GUIDANCE, setupGuidance } from './remote-schemas.js';
 import { VERSION } from './util.js';
 import { timelineRevision } from './workflows.js';
 // FRAME remote studio: an authenticated, single-owner remote MCP server (Streamable HTTP, JSON responses) for
@@ -25,7 +26,7 @@ function tool(name, title, description, properties, required, { readOnly = false
   return { name, title, description, inputSchema: schema(properties, required), annotations: { title, readOnlyHint: readOnly, destructiveHint: destructive, idempotentHint: readOnly, openWorldHint: false }, ...(Object.keys(_meta).length ? { _meta } : {}) };
 }
 
-const TOOLS = [
+let TOOLS = [
   tool('frame_list_footage', 'List my footage', 'List the footage in the owner\'s FRAME library (Frame Inbox uploads): footage_id, label, duration, resolution, processing status and a transcript snippet. Search by words in the name, label or what is said.', { query: { type: 'string', description: 'Words to match in name, label or transcript.' }, video: { type: 'string', description: 'Only footage labelled for this video, e.g. "moneystack".' }, limit: int(1, 50) }, [], { readOnly: true, invoking: 'Reading your footage library', invoked: 'Footage listed' }),
   tool('frame_list_projects', 'List projects', 'List FRAME edit projects in this workspace, newest first, with duration and clip count.', {}, [], { readOnly: true }),
   tool('frame_create_project', 'Create project', 'Create a new, empty editable video project. Returns its project_id. Then import footage and open frame_studio so the user can watch the edit.', { name: { type: 'string', description: 'Project name.' }, aspect: { type: 'string', enum: ['9:16', '16:9', '1:1', '4:5'], description: 'Default 9:16 (vertical short).' } }, ['name'], { invoking: 'Creating the project', invoked: 'Project created' }),
@@ -59,15 +60,16 @@ const TOOLS = [
 
 TOOLS.push(
  tool('frame_editor_action','Edit in the studio','Manual studio controls. Uses the same engine as chat edits; rejects stale timeline changes.',{...pid,expected_rev:str,request:{type:'object'}},['project_id','expected_rev','request'],{visibility:['app'],destructive:true}),
- tool('frame_list_workflows','List personal editing skills','List persistent slash commands, versions and steps. /cut_deadspace assembles imported footage and removes measured pauses. Saved preferences are private to this owner.',{},[],{readOnly:true}),
- tool('frame_save_workflow','Save editing skill','Save an explicitly requested reusable sequence as a versioned private skill. Data steps: assemble, cut_deadspace (style natural/tight/aggressive, optional keep/min_silence/threshold_db), caption_style or picture_style (style, target all/selected), effect (effect,params,duration), click_on_cuts (sound mouse_click or saved {pack,item}, volume 0–2, source_track V1, track A3). Clicks are optional; never apply automatically. List first; expected_version is 0 for new skills. Never save corrections without user intent.',{workflow:{type:'object'},expected_version:{type:'integer',minimum:0}},['workflow','expected_version'],{}),
- tool('frame_run_workflow','Run editing skill','Run a saved slash command through the shared engine in one undoable batch. Read the current project and pass its rev to protect manual changes. Recognize /cut_deadspace and other saved command names in chat; no shell code or invented edits.',{...pid,name:str,expected_rev:str,selected:str},['project_id','name','expected_rev'],{})
+ tool('frame_list_workflows','List saved workflows','List persistent slash commands, versions and steps. /cut_deadspace assembles imported footage and removes measured pauses. Saved preferences are private to this owner.',{},[],{readOnly:true}),
+ tool('frame_save_workflow','Save workflow','Save an explicitly requested reusable sequence as a versioned private skill. Data steps: assemble, cut_deadspace (style natural/tight/aggressive, optional keep/min_silence/threshold_db), caption_style or picture_style (style, target all/selected), effect (effect,params,duration), click_on_cuts (sound mouse_click or saved {pack,item}, volume 0–2, source_track V1, track A3). Clicks are optional; never apply automatically. List first; expected_version is 0 for new skills. Never save corrections without user intent.',{workflow:{type:'object'},expected_version:{type:'integer',minimum:0}},['workflow','expected_version'],{}),
+ tool('frame_run_workflow','Run workflow','Run a saved slash command through the shared engine in one undoable batch. Read the current project and pass its rev to protect manual changes. Recognize /cut_deadspace and other saved command names in chat; no shell code or invented edits.',{...pid,name:str,expected_rev:str,selected:str},['project_id','name','expected_rev'],{})
 );
 
-const INSTRUCTIONS = `FRAME is a real video editor running on the owner's own computer. You edit their actual footage on a real timeline, and every result (preview frames, preview video, MP4) is measured, not imagined.
-Workflow: frame_list_skills → frame_read_skill (follow the owner's house style) → frame_list_footage → frame_create_project → frame_import_footage → open frame_studio once so the owner watches the edit live → build the cut (frame_add_clip, frame_trim_clip, frame_add_text, …) → check with frame_preview → apply the owner's revisions on the SAME project → frame_render_start (final) and give the download link from frame_render_status.
-For a slash command such as /cut_deadspace, call frame_list_workflows, read frame_project_state, and frame_run_workflow with the current rev. Saved skills persist across chats. Use frame_save_workflow when the owner asks to remember a repeatable sequence or style. Always pass the explicit project_id. Footage is referred to by footage_id and asset IDs, never file paths. Every edit can be undone (frame_undo). Do not claim a render succeeded until frame_render_status says completed.
-For a planning draft, read the requested skill (with expected_digest when supplied), read the named project's state and inspect visual evidence with frame_preview. Present the draft in chat for review. A draft request authorizes inspection only. Place approved captions with the existing caption tools when the owner asks. Keep video-specific feedback scoped to that project unless the owner explicitly asks to save a reusable preference.`;
+TOOLS = enhanceTools(TOOLS);
+
+const INSTRUCTIONS = setupGuidance() + "\n" + JOURNEY_GUIDANCE + `
+FRAME edits real footage on one shared timeline. For a new project, read relevant installed instructions, call frame_list_footage, frame_create_project, frame_import_footage, then open frame_studio and build the cut. Always pass project_id. Footage and clips use IDs from tool results, never invented server paths.
+For a planning draft, read the requested skill (with expected_digest when supplied), read the named project and inspect frames with frame_preview. Present the plan in chat for review; a draft request authorizes inspection only. Apply approved changes on that project. Keep video-specific feedback scoped to it unless the owner explicitly asks to save a reusable preference. Timeline edits support frame_undo; saved definitions retain their own versions.`;
 
 const ok = (text, structuredContent, _meta) => ({ content: [{ type: 'text', text }], ...(structuredContent ? { structuredContent } : {}), ...(_meta ? { _meta } : {}) });
 const bad = (message) => ({ content: [{ type: 'text', text: message }], isError: true });
@@ -83,22 +85,7 @@ const TEXT_Y = { top: 0.16, middle: 0.5, bottom: 0.72 };
 const clipEnd = (c) => c.start + (c.kind === 'text' || c.kind === 'image' || c.kind === 'effect' ? (c.duration ?? (c.out - c.in)) : (c.out - c.in) / (c.speed || 1));
 
 function validate(def, a) {
-  assert(a && typeof a === 'object' && !Array.isArray(a), 'Arguments must be an object');
-  const props = def.inputSchema.properties;
-  for (const k of Object.keys(a)) assert(Object.hasOwn(props, k), `Unexpected argument "${k}"`);
-  for (const k of def.inputSchema.required) assert(a[k] !== undefined, `Missing ${k}`);
-  for (const [k, v] of Object.entries(a)) {
-    const s = props[k];
-    if (s.type === 'string') assert(typeof v === 'string' && v.length <= (s.maxLength ?? 400) && v.length >= (s.minLength ?? 0), `Invalid ${k}`);
-    else if (s.type === 'integer') assert(Number.isSafeInteger(v), `Invalid ${k}`);
-    else if (s.type === 'number') assert(typeof v === 'number' && Number.isFinite(v), `Invalid ${k}`);
-    else if (s.type === 'boolean') assert(typeof v === 'boolean', `Invalid ${k}`);
-    else if (s.type === 'array') { assert(Array.isArray(v) && v.length >= (s.minItems ?? 0) && v.length <= (s.maxItems ?? 100), `Invalid ${k}`); for (const x of v) assert(s.items.type === 'string' ? typeof x === 'string' && x.length <= 100 : typeof x === 'number' && Number.isFinite(x) && x >= (s.items.minimum ?? -Infinity), `Invalid ${k}`); }
-    if (s.enum) assert(s.enum.includes(v), `Invalid ${k}: use one of ${s.enum.join(', ')}`);
-    if (s.minimum !== undefined) assert(v >= s.minimum, `${k} must be at least ${s.minimum}`);
-    if (s.maximum !== undefined) assert(v <= s.maximum, `${k} must be at most ${s.maximum}`);
-    if (s.exclusiveMinimum !== undefined) assert(v > s.exclusiveMinimum, `${k} must be more than ${s.exclusiveMinimum}`);
-  }
+  validateSchema(def.inputSchema, a);
 }
 
 export function createRemoteStudio({ root, publicUrl, auth, token, callEngine, readProject, projectsDir, appHtml, resizeImage, inbox, skills, origins = [], log = () => {} }) {

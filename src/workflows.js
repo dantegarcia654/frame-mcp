@@ -1,3 +1,4 @@
+import { WORKFLOW_SCHEMA, validateSchema } from './remote-schemas.js';
 // Personal, versioned editing skills. JSON steps are data, never executable code.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -28,6 +29,7 @@ function validate(w){
   }
   if(s.type==='effect'&&(!/^[a-z][a-z0-9_]*$/.test(s.effect||'')||!(s.duration>0&&s.duration<=300)))throw new Error('An effect needs its type and duration (up to 300 seconds).');
  }
+ validateSchema(WORKFLOW_SCHEMA,w,'workflow');
  if(JSON.stringify(w).length>100000)throw new Error('Skill is too large.');
 }
 export function workflowOps(w,p,{selected,sounds={}}={}){
