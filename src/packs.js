@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { HOME, round, mkdirp } from './util.js';
 import * as media from './media.js';
+import { assertImportPath, safeId } from './guard.js';
 
 const root = () => mkdirp(path.join(HOME, 'packs'));
 const slug = (s) => String(s || '').toLowerCase().replace(/\.[a-z0-9]+$/, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'item';
@@ -18,7 +19,9 @@ export function listPacks() {
 }
 export function packFile(pack, itemId) {
   const it = pack.items.find((i) => i.id === itemId); if (!it) throw new Error(`Pack "${pack.id}" has no item "${itemId}". Items: ${pack.items.map((i) => i.id).join(', ')}`);
-  return path.join(root(), pack.id, it.file);
+  const file = path.basename(String(it.file || ''));
+  if (!file || file !== it.file) throw new Error(`Pack "${pack.id}" has an invalid item file.`);
+  return path.join(root(), pack.id, file);
 }
 
 /** items: [{path, name?, kind?: "music"|"sfx", desc?, source?}] — files are copied into the pack, so it keeps working if the originals move. */
@@ -30,11 +33,13 @@ export async function savePack({ name, description, items }) {
   if (description) pack.description = description;
   const saved = [];
   for (const it of items) {
-    if (!it.path || !fs.existsSync(it.path)) throw new Error(`File not found: ${it.path}`);
-    const info = await media.probe(it.path);
-    if (!info.hasAudio && info.kind !== 'audio') throw new Error(`${it.path} has no audio.`);
-    const iid = slug(it.name || path.basename(it.path)), ext = path.extname(it.path) || '.wav', file = `${iid}${ext}`;
-    fs.copyFileSync(it.path, path.join(dir, file));
+    const src = assertImportPath(it.path);
+    if (!src || !fs.existsSync(src)) throw new Error(`File not found: ${it.path}`);
+    const info = await media.probe(src);
+    if (!info.hasAudio && info.kind !== 'audio') throw new Error(`${src} has no audio.`);
+    const iid = slug(it.name || path.basename(src)), ext = path.extname(src) || '.wav', file = `${iid}${ext}`;
+    if (!safeId(iid)) throw new Error('Pack item name is not valid.');
+    fs.copyFileSync(src, path.join(dir, file));
     const rec = { id: iid, name: it.name || iid, file, kind: it.kind || (info.duration > 20 ? 'music' : 'sfx'), duration: round(info.duration, 2), desc: it.desc || '', source: it.source || path.basename(it.path), addedAt: Date.now() };
     const at = pack.items.findIndex((i) => i.id === iid); if (at >= 0) pack.items[at] = rec; else pack.items.push(rec);
     saved.push(rec);

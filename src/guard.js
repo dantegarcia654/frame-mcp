@@ -50,3 +50,15 @@ export async function publishedViewer(req) {
   const { getIdentity } = await import('../cursor/identity.js');
   return getIdentity(req);
 }
+
+const EXPENSIVE = new Set(['frame_render', 'frame_import', 'frame_view', 'frame_demo', 'frame_crew', 'frame_decide', 'frame_cutout', 'frame_camera_move', 'frame_transcribe']);
+const hits = [];
+/** Published host: cap expensive tool calls so one viewer cannot pin the machine. Local Frame is unchanged. */
+export function allowCall(name) {
+  if (!published() || !EXPENSIVE.has(name)) return true;
+  const now = Date.now();
+  while (hits.length && now - hits[0] > 60_000) hits.shift();
+  if (hits.length >= 30) return false;
+  hits.push(now);
+  return true;
+}

@@ -27,7 +27,7 @@ import { critique, describeQa } from './qa.js';
 import { runCrew } from './crew.js';
 import { synthesizeDemoKit } from './demo-kit.js';
 import { renderCached } from './segment-cache.js';
-import { published, safeId, assertSafeId, assertImportPath, assertOutputDir, localHostAllowed, publishedViewer, insideHome } from './guard.js';
+import { published, safeId, assertSafeId, assertImportPath, assertOutputDir, localHostAllowed, publishedViewer, insideHome, allowCall } from './guard.js';
 
 const UI_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'ui');
 const PACE = Number(process.env.FRAME_PACE ?? 140);
@@ -553,12 +553,17 @@ async function ensureRasters(p, waitMs = 1500) {
 // ───────────────────────── style profiles
 // One shared folder of plain-text profiles, outside any single Frame install (FRAME_HOME), so every AI and every copy of
 // Frame reads the same rules.
-const PROFILE_DIR = process.env.FRAME_PROFILES || path.join(os.homedir(), '.frame', 'profiles');
+const PROFILE_DIR = published()
+  ? path.join(HOME, 'profiles')
+  : (process.env.FRAME_PROFILES || path.join(os.homedir(), '.frame', 'profiles'));
 function loadProfile(name) {
   const n = String(name || 'default').replace(/[^\w.-]+/g, '').replace(/^\.+/, '');
   const f = path.join(PROFILE_DIR, `${n}.md`);
   if (!n || !fs.existsSync(f)) return null;
   const real = fs.realpathSync(f);
+  const root = fs.realpathSync(mkdirp(PROFILE_DIR));
+  if (real !== root && !real.startsWith(root + path.sep)) return null;
+  if (published() && !insideHome(real)) return null;
   return { name: n, file: real, text: fs.readFileSync(real, 'utf8').trim() };
 }
 const profileBlock = (pr) => pr ? `\n\n━━ STYLE PROFILE "${pr.name}" (${pr.file}) — the user's rules and the mistakes already fixed. Follow it before showing any cut. ━━\n${pr.text}\n━━ end of profile ━━` : '';
@@ -1309,7 +1314,11 @@ export function startDaemon() {
         return res.writeHead(404).end('not found');
       }
       if (req.method === 'POST') {
-        if (url.pathname === '/api/call') { const b = JSON.parse(await body(req)); return json(res, await callTool(b.name, b.arguments || {})); }
+        if (url.pathname === '/api/call') {
+          const b = JSON.parse(await body(req));
+          if (published() && !allowCall(b.name)) return json(res, { error: 'too many expensive calls; wait a moment and try again' }, 429);
+          return json(res, await callTool(b.name, b.arguments || {}));
+        }
         if (url.pathname === '/api/ui') return json(res, await uiAction(JSON.parse(await body(req))));
         if (url.pathname === '/api/generating') return json(res, { ok: true, job: genUpdate(JSON.parse(await body(req, 1e5))) });
         if (url.pathname === '/api/generating/preview') {
