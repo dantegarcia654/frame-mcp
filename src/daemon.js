@@ -1252,15 +1252,23 @@ function sendFile(req, res, file, cache = 'no-cache') {
   let st; try { st = fs.statSync(file); } catch { res.writeHead(404).end('not found'); return; }
   const type = MIME[path.extname(file).toLowerCase()] || 'application/octet-stream';
   const range = req.headers.range && /bytes=(\d*)-(\d*)/.exec(req.headers.range);
+  const head = req.method === 'HEAD';
   if (range) {
     const start = range[1] ? Number(range[1]) : 0, endB = range[2] ? Math.min(Number(range[2]), st.size - 1) : st.size - 1;
     if (start >= st.size) { res.writeHead(416, { 'Content-Range': `bytes */${st.size}` }).end(); return; }
     res.writeHead(206, { 'Content-Type': type, 'Content-Range': `bytes ${start}-${endB}/${st.size}`, 'Accept-Ranges': 'bytes', 'Content-Length': endB - start + 1, 'Cache-Control': cache });
+    if (head) return res.end();
     fs.createReadStream(file, { start, end: endB }).pipe(res);
   } else {
     res.writeHead(200, { 'Content-Type': type, 'Content-Length': st.size, 'Accept-Ranges': 'bytes', 'Cache-Control': cache });
+    if (head) return res.end();
     fs.createReadStream(file).pipe(res);
   }
+}
+const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
+function uiFile(name) {
+  const pub = path.join(PUBLIC_DIR, name);
+  return fs.existsSync(pub) ? pub : path.join(UI_DIR, name);
 }
 const body = (req, limit = 30e6) => new Promise((resolve, reject) => { const ch = []; let n = 0; req.on('data', (d) => { n += d.length; if (n > limit) { reject(new Error('too large')); req.destroy(); } else ch.push(d); }); req.on('end', () => resolve(Buffer.concat(ch))); req.on('error', reject); });
 const json = (res, obj, code = 200) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
@@ -1274,16 +1282,21 @@ export function startDaemon() {
       // Local Frame only talks to its own page. A published app trusts the host gate and the signed viewer.
       if (!published()) {
         if (!localHostAllowed(req, PORT)) return res.writeHead(403).end('forbidden');
-      } else if (req.url !== '/' && !String(req.url || '').startsWith('/favicon')) {
-        const viewer = await publishedViewer(req);
-        if (!viewer.verified) return json(res, { error: 'unauthorized', reason: viewer.reason }, 401);
+      } else {
+        const pathOnly = String(req.url || '/').split('?')[0];
+        const publicPage = pathOnly === '/' || pathOnly === '/index.html' || /\.(js|css|svg|html)$/.test(pathOnly);
+        if (!publicPage) {
+          const viewer = await publishedViewer(req);
+          if (!viewer.verified) return json(res, { error: 'unauthorized', reason: viewer.reason }, 401);
+        }
       }
       const url = new URL(req.url, `http://${req.headers.host || '127.0.0.1'}`); const parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
       if (parts[1] && ['media', 'matte', 'track', 'thumbs', 'env', 'cache', 'render'].includes(parts[0]) && !safeId(parts[1])) return res.writeHead(404).end('not found');
       if (parts[2] && ['media', 'matte', 'track'].includes(parts[0]) && !safeId(parts[2])) return res.writeHead(404).end('not found');
-      if (req.method === 'GET') {
-        if (url.pathname === '/') return sendFile(req, res, path.join(UI_DIR, 'index.html'));
-        if (['app.js', 'text-draw.js', 'effects.js', 'live-graphics.js', 'timeline-groups.js', 'revision-controls.js', 'canvas-geometry.js', 'clip-move.js', 'official-brand-assets.js', 'pile-panel.js', 'fx-render.html', 'style.css', 'favicon.svg'].includes(parts[0]) && parts.length === 1) return sendFile(req, res, path.join(UI_DIR, parts[0]));
+      if (req.method === 'GET' || req.method === 'HEAD') {
+        if (url.pathname === '/' || url.pathname === '/index.html') return sendFile(req, res, uiFile('index.html'));
+        if (['app.js', 'text-draw.js', 'effects.js', 'live-graphics.js', 'timeline-groups.js', 'revision-controls.js', 'canvas-geometry.js', 'clip-move.js', 'official-brand-assets.js', 'pile-panel.js', 'fx-render.html', 'style.css', 'favicon.svg'].includes(parts[0]) && parts.length === 1) return sendFile(req, res, uiFile(parts[0]));
+        if (parts[0] === 'public' && parts.length === 2 && /^[\w.-]+$/.test(parts[1])) return sendFile(req, res, path.join(PUBLIC_DIR, parts[1]));
         if ((parts[0] === 'fxin' || (parts[0] === 'api' && parts[1] === 'fxjob')) && await handleJobRequest(req, res, parts, body)) return;
         if (url.pathname === '/api/ping') return json(res, { name: 'frame', version: VERSION, pid: process.pid, clients: clients.size });
         if (url.pathname === '/api/packs') return json(res, { packs: packs.listPacks() });
