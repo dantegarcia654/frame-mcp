@@ -8,7 +8,7 @@ How to work:
 2. frame_import the footage. Frame measures it (duration, loudness, silences) and returns the numbers. If the result includes a decision sheet (model-guessed role, hook and steadiness per clip), plan from it instead of viewing every clip, and frame_view only the clips marked REVIEW. frame_decide asks your own questions across many clips at once. For a templated story cut, frame_swarm builds it in seconds; then direct it (strips → direct) before showing it.
 3. To cut dead air / silences / pauses, call frame_cut_silence — one call, never hand-built. frame_transcribe for speech. Use frame_view to actually look at frames.
 4. Think out loud with frame_note (kind "thinking" / "decision") — short, specific, one idea each. This is what removes the black box; do it before each batch of edits.
-5. Change the timeline ONLY through frame_edit. Give each op a "why". Prefer several small batches over one giant one, so the user can interrupt.
+5. Change the timeline ONLY through frame_edit. Give each op a "why". Prefer several small batches over one giant one, so the user can interrupt. For multi-bot assembly, search the Lego Pile with frame_pile, then commit revision-checked proposals with frame_propose (role + baseLaneRevisions). Human edits and Pause always win.
 6. Audio you use (a soundtrack, sound effects) gets saved with frame_pack save, so it lives inside Frame as a reusable pack. If you do anything outside Frame (a custom ffmpeg/python script, an AI generation, a download), wrap it in frame_step: call it with status "running" and the exact command/code before you run it, and status "done" with output file paths after. Outputs are imported automatically.
 7. Effects (clone row, text behind the person, orbiting text, rack focus, code body, letter window, tracking box, impact frame, comment drop, blow away, agent swarm) are clips too: frame_effects lists them and their settings; effects that need the person cut out need frame_cutout on that footage first. Add them with frame_edit add_effect — never fake an effect with an outside script.
 8. frame_view the composited result at a few timestamps before you render. frame_render when it is right.
@@ -24,6 +24,60 @@ const pid = { project_id: { type: 'string', description: 'Optional. Defaults to 
 const why = { why: { type: 'string', description: 'One short sentence shown to the user explaining this choice.' } };
 
 export const TOOLS = [
+  {
+    name: 'frame_pile',
+    description: 'The Lego Pile: search, inspect, register and place structured pieces (video, b-roll, image, title, lower-third, motion-graphic, effect, voice, sfx, music). Filter by type, colour, tone, duration, aspect, tags and availability. place turns a piece into ordinary undoable timeline ops and stamps pieceId on the clip.',
+    inputSchema: { type: 'object', properties: {
+      action: { type: 'string', enum: ['search', 'inspect', 'register', 'place', 'list', 'facets'], description: 'Default "search".' },
+      q: { type: 'string' }, type: { type: 'string' }, color: { type: 'string' }, tone: { type: 'string' },
+      tag: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } },
+      minDuration: { type: 'number' }, maxDuration: { type: 'number' }, aspect: { type: 'string' },
+      available: { type: 'boolean' }, sort: { type: 'string' }, limit: { type: 'number' },
+      id: { type: 'string', description: 'inspect / place: piece id.' },
+      piece: { type: 'object', description: 'register: {name, type, asset?, color, tone, tags, quantity, ...}.' },
+      start: { type: 'number' }, track: { type: 'string' }, duration: { type: 'number' },
+      role: { type: 'string' }, agent: { type: 'string' }, ...why, ...pid,
+    } },
+  },
+  {
+    name: 'frame_propose',
+    description: 'Commit a revision-checked, idempotent multi-bot proposal onto the Lego Table. Pass id, role, baseLaneRevisions, optional dependsOn, and ops. Exact replay returns the original receipt. A reused id with different ops, a stale lane revision, a lane owned by another role, a missing dependency, or Pause is reported as a conflict. Human edits always win.',
+    inputSchema: { type: 'object', required: ['id', 'ops'], properties: {
+      id: { type: 'string' }, agent: { type: 'string' }, role: { type: 'string' },
+      baseLaneRevisions: { type: 'object', additionalProperties: { type: 'number' } },
+      dependsOn: { type: 'array', items: { type: 'string' } },
+      ops: { type: 'array', items: { type: 'object', additionalProperties: true } },
+      ...why, ...pid,
+    } },
+  },
+  {
+    name: 'frame_table',
+    description: 'Read the Lego Table: lane owners, per-lane revisions, Pause, proposal receipts, crew state, QA report and the bot activity feed.',
+    inputSchema: { type: 'object', properties: {
+      action: { type: 'string', enum: ['status', 'assign_lanes', 'enable'] },
+      lanes: { type: 'object', additionalProperties: { type: 'string' } },
+      ...pid,
+    } },
+  },
+  {
+    name: 'frame_qa',
+    description: 'QA/Critic pass over the assembled timeline: pacing, V1 coverage, gaps/overlaps, audio bed and SFX, titles, palette. Returns actionable revision tasks for the Director and specialists. Does not change the timeline.',
+    inputSchema: { type: 'object', properties: { ...pid } },
+  },
+  {
+    name: 'frame_crew',
+    description: 'Run the built-in seven-bot demo crew (Director, Librarian, Cut, Motion, Audio, Design, QA) on the open project. Uses the Lego Pile and revision-checked proposals. No API keys.',
+    inputSchema: { type: 'object', properties: { pace: { type: 'number' }, ...pid } },
+  },
+  {
+    name: 'frame_demo',
+    description: 'Build the self-contained demo Lego Pile (synthesized colour clips, overlays, titles, SFX, music), open a 16:9 project, and optionally run the multi-bot crew.',
+    inputSchema: { type: 'object', properties: {
+      run_crew: { type: 'boolean', description: 'Default true: assemble the demo live after the pile is ready.' },
+      render: { type: 'boolean', description: 'Draft-export with the segment cache after assembly.' },
+      output_dir: { type: 'string' }, ...pid,
+    } },
+  },
   {name:'frame_prompt',description:'Deploy an independent visible prompt cursor immediately. Natural language routes through Google Decisions; exact element-id: property=value skips routing. The open canvas executes the same contextual controls used by the human. A second call can route concurrently. Poll frame_prompt_jobs.',inputSchema:{type:'object',required:['prompt'],properties:{...pid,prompt:{type:'string'},clip_id:{type:'string'},playhead:{type:'number'},cursor:{type:'string',description:'Reuse a named cursor across related edits.'}}}},
   {name:'frame_prompt_jobs',description:'Read cursor progress, routing latency, control values, conflicts and saved revisions.',inputSchema:{type:'object',properties:{...pid}}},
   { name:'frame_revisions', description:'Read the same persistent revision history the human sees, or revert one visual revision. Checks changed properties and preserves unrelated later edits; conflicts are reported.', inputSchema:{type:'object',properties:{...pid,action:{type:'string',enum:['list','revert']},revision_id:{type:'string'},limit:{type:'number'},agent:{type:'string'}}} },
@@ -248,6 +302,7 @@ The swarm knows what a shot shows, not which moment is best: always do the Direc
       quality: { type: 'string', enum: ['draft', 'final'] }, loudnorm: { type: 'boolean' },
       allow_missing_text: { type: 'boolean', description: 'Render even if some captions cannot be drawn from their current text and style. By default the render refuses rather than ship missing or stale text.' },
       allow_missing_effects: { type: 'boolean', description: 'Render even if some effect clips cannot be drawn (e.g. no cutout yet). By default the render refuses and says why.' },
+      cache: { type: 'boolean', description: 'Segment-level render cache. Default true for draft: unchanged timeline windows reuse the last encode. Pass false to force a full render.' },
       output_dir: { type: 'string', description: 'Folder for the MP4. Default ~/Movies/Frame (~/Videos/Frame on Windows).' }, ...why, ...pid,
     } },
   },

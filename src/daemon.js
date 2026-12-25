@@ -21,6 +21,12 @@ import { decisionsConfig, PACKS, MODEL, THRESHOLD, MAX_SECONDS, makeDecisionProx
 import { drawTextsHeadless } from './text.js';
 import { textKey } from '../ui/text-draw.js';
 import { speechCutoffs, cutoffLines, deadAir, deadAirLines } from './speechcheck.js';
+import { ensureTable, commitProposal, assignLanes, tableStatus, bumpTracks, tracksTouched, stampClipMeta, noteActivity } from './lego.js';
+import { ensurePile, searchPile, inspectPiece, registerPiece, placeOps, refreshUsage, indexBuiltins, describePiece, facetSummary } from './pile.js';
+import { critique, describeQa } from './qa.js';
+import { runCrew } from './crew.js';
+import { synthesizeDemoKit } from './demo-kit.js';
+import { renderCached } from './segment-cache.js';
 
 const UI_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'ui');
 const PACE = Number(process.env.FRAME_PACE ?? 140);
@@ -104,6 +110,7 @@ async function drawEffects(p, { window: win, times, view } = {}) {
 function publicProject(p) {
   const assets = {};
   for (const a of Object.values(p.assets)) assets[a.id] = { ...a, transcript: a.transcript ? { engine: a.transcript.engine, words: a.transcript.words.length } : undefined };
+  refreshUsage(p);
   return { ...p, assets, inbox: undefined, pending: (p.inbox || []).length, duration: projectDuration(p) };
 }
 function emit(p, extra) {
@@ -729,6 +736,8 @@ const handlers = {
       if (p.paused) { results.push(`${i + 1}. ⏸ not applied — the user paused`); continue; }
       try {
         const r = applyRevision(p, op, { loadEnv: loadEnv(p) }, { type: 'agent', name: op.agent || a.agent || 'Agent' });
+        stampClipMeta(p, r.clipIds, op, op.agent || a.agent);
+        bumpTracks(p, tracksTouched(p, [op]));
         const message = clipDelta && op.params?.nodes ? `Revised layers in ${p.clips.find(c=>c.id===op.id)?.label || op.id}` : r.text;
         feedEntries.push(feed(p, { revisionId: r.revision?.id, kind: 'op', op: op.op, text: message, why: op.why, clipIds: r.clipIds, t: r.t, agent: op.agent || a.agent }));
         if (r.revision) revisions.push(r.revision);
@@ -947,6 +956,88 @@ const handlers = {
     return [text(p.inbox.length || p.paused !== wasPaused ? 'The user responded.' : 'No user input yet. Call frame_wait again to keep waiting, or continue if you were not paused.')];
   },
 
+  async frame_pile(a) {
+    const p = current(a.project_id);
+    ensurePile(p); indexBuiltins(p);
+    const act = a.action || 'search';
+    if (act === 'facets') return [text(JSON.stringify(facetSummary(p), null, 2))];
+    if (act === 'list' || act === 'search') {
+      const r = searchPile(p, a);
+      return [text(`${r.total} piece${r.total === 1 ? '' : 's'} · ${r.facets.available} available · ${r.facets.placed} placed\n${r.pieces.map(describePiece).join('\n') || '(none)'}`)];
+    }
+    if (act === 'inspect') return [text(JSON.stringify(inspectPiece(p, a.id), null, 2))];
+    if (act === 'register') {
+      const piece = registerPiece(p, a.piece || a);
+      feed(p, { kind: 'op', op: 'pile_register', agent: a.agent || 'Lego Librarian', text: `Registered pile piece ${piece.id} · ${piece.name}` });
+      emit(p); return [text(`Registered ${describePiece(piece)}`)];
+    }
+    if (act === 'place') {
+      if (p.paused) return [text('Not applied.')];
+      const piece = inspectPiece(p, a.id);
+      if (piece.quantity.available <= 0) throw new Error(`${piece.id} has no remaining quantity.`);
+      const ops = placeOps(p, piece, a);
+      snapshot(p);
+      const ids = [];
+      for (const op of ops) {
+        const r = applyRevision(p, { ...op, agent: a.agent, role: a.role }, { loadEnv: loadEnv(p) }, { type: a.role ? 'agent' : 'human', name: a.agent || 'You' });
+        stampClipMeta(p, r.clipIds, { ...op, pieceId: piece.id }, a.agent);
+        bumpTracks(p, tracksTouched(p, [op]), { human: !a.role });
+        feed(p, { kind: 'op', op: op.op, text: r.text, why: a.why, clipIds: r.clipIds, t: r.t, agent: a.agent });
+        ids.push(...(r.clipIds || []));
+      }
+      refreshUsage(p); emit(p, { focus: { clipIds: ids, t: ops[0].start } });
+      return [text(`Placed ${piece.id} → ${ids.join(', ')}\n${describePiece(inspectPiece(p, piece.id))}`)];
+    }
+    throw new Error('frame_pile action must be search, inspect, register, place, list or facets.');
+  },
+
+  async frame_propose(a) {
+    const p = current(a.project_id);
+    ensureTable(p);
+    snapshot(p);
+    const result = commitProposal(p, a, { loadEnv: loadEnv(p) });
+    if (result.ok && !result.replay) {
+      for (const r of result.results || []) feed(p, { kind: 'op', op: 'propose', text: r.text, clipIds: r.clipIds, t: r.t, agent: a.agent || a.role, why: a.why });
+    }
+    refreshUsage(p); emit(p, result.clipIds ? { focus: { clipIds: result.clipIds, agent: a.agent || a.role } } : {});
+    if (!result.ok) return [text(`Conflict (${result.conflict}): ${result.error}`)];
+    return [text(`${result.replay ? 'Replay' : 'Committed'} ${a.id} · timeline r${p.table.timelineRevision}\n${(result.results || result.receipt.results).map((r, i) => `${i + 1}. ✓ ${r.text}`).join('\n')}`)];
+  },
+
+  async frame_table(a) {
+    const p = current(a.project_id);
+    if (a.action === 'assign_lanes' || a.action === 'enable') assignLanes(p, a.lanes || {});
+    emit(p);
+    return [text(JSON.stringify(tableStatus(p), null, 2))];
+  },
+
+  async frame_qa(a) {
+    const p = current(a.project_id);
+    const report = critique(p);
+    feed(p, { kind: 'decision', agent: 'QA Critic', text: describeQa(report) });
+    emit(p);
+    return [text(describeQa(report))];
+  },
+
+  async frame_crew(a) {
+    const p = current(a.project_id);
+    if (p.paused) return [text('Not applied.')];
+    ensurePile(p); indexBuiltins(p); assignLanes(p);
+    const api = crewApi(p);
+    try {
+      const r = await runCrew(p, api, { pace: a.pace ?? PACE });
+      return [text(`Crew finished · ${r.clips} clips · ${round(r.duration, 2)}s · QA ${r.qa.pass ? 'pass' : 'revise'}\n${describeQa(r.qa)}`)];
+    } catch (e) {
+      ensureTable(p).crew = { ...(p.table.crew || {}), state: e.message === 'paused' ? 'paused' : 'failed', error: e.message };
+      emit(p);
+      throw e;
+    }
+  },
+
+  async frame_demo(a) {
+    return [text(await setupDemo(a))];
+  },
+
   async frame_history(a) {
     const p = current(a.project_id);
     const ok = timeTravel(p, a.action === 'redo' ? 'redo' : 'undo');
@@ -969,6 +1060,7 @@ const handlers = {
     const pv = liveStack(p), fx = await drawEffects(p, { window: [0, D], view: pv });
     if (fx.problems.length && !a.allow_missing_effects) refuse(fx.problems);
     const quality = a.quality === 'draft' ? 'draft' : 'final';
+    const useCache = a.cache !== false && quality === 'draft';
     const n = p.renders.length + 1;
     const safe = p.name.replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-') || 'frame';
     const videos = ['Movies', 'Videos'].map((d) => path.join(os.homedir(), d)).find((d) => fs.existsSync(d)); // macOS, Windows
@@ -980,13 +1072,23 @@ const handlers = {
     feed(p, { kind: 'render', text: `Rendering ${quality} MP4 · ${round(D, 2)}s · ${g.inputs.length} inputs through ffmpeg`, why: a.why, renderId: r.id }); emit(p);
     let lastEmit = 0;
     try {
-      await runFfmpeg(ffmpegArgs(g, file, { quality }), D, (pr) => { r.progress = pr; if (Date.now() - lastEmit > 300) { lastEmit = Date.now(); emit(p); } });
+      let cacheInfo = null;
+      if (useCache) {
+        cacheInfo = await renderCached(pv, {
+          cacheDir: path.join(pdir(p.id), 'cache', 'segments'), outFile: file, quality,
+          rasters: p.rasters, effects: fx.drawn, assetPath: assetPath(p), loudnorm: a.loudnorm !== false,
+          onProgress: (pr) => { r.progress = pr; if (Date.now() - lastEmit > 300) { lastEmit = Date.now(); emit(p); } },
+        });
+        r.cache = { hits: cacheInfo.hits, misses: cacheInfo.misses, segments: cacheInfo.segments, ms: cacheInfo.ms };
+      } else {
+        await runFfmpeg(ffmpegArgs(g, file, { quality }), D, (pr) => { r.progress = pr; if (Date.now() - lastEmit > 300) { lastEmit = Date.now(); emit(p); } });
+      }
       const info = await media.probe(file); const loud = await media.loudness(file);
       Object.assign(r, { status: 'done', progress: 1, endedAt: Date.now(), duration: info.duration, width: info.width, height: info.height, bytes: fs.statSync(file).size, loudness: loud });
       p.status = { state: 'done', label: 'Render complete' };
-      feed(p, { kind: 'render', text: `Render complete · ${info.width}×${info.height} · ${info.duration}s · ${(r.bytes / 1e6).toFixed(1)} MB${loud ? ` · ${loud.lufs} LUFS` : ''} · took ${round((r.endedAt - r.startedAt) / 1000, 1)}s`, renderId: r.id, done: true });
+      feed(p, { kind: 'render', text: `Render complete · ${info.width}×${info.height} · ${info.duration}s · ${(r.bytes / 1e6).toFixed(1)} MB${loud ? ` · ${loud.lufs} LUFS` : ''} · took ${round((r.endedAt - r.startedAt) / 1000, 1)}s${cacheInfo ? ` · cache ${cacheInfo.hits} hit / ${cacheInfo.misses} miss` : ''}`, renderId: r.id, done: true });
       emit(p, { rendered: r.id });
-      return [text(`Rendered: ${file}\nMeasured: ${info.width}×${info.height}, ${info.duration}s, ${(r.bytes / 1e6).toFixed(1)} MB${loud ? `, ${loud.lufs} LUFS integrated, true peak ${loud.true_peak_db} dBFS` : ''}.${fx.count ? `\nDrew ${fx.count} new effect frame(s) with ui/effects.js in headless Chrome.` : ''}${[...g.warnings, ...cutoffLines(speechCutoffs(p, loadEnv(p)), tc), ...deadAirLines(deadAir(p, loadEnv(p)), tc), ...(missing.length ? [`${missing.length} text clip(s) left out of this render on request (allow_missing_text): ${reason}`] : []), ...fx.problems].map((w) => '\n⚠ ' + w).join('')}\nThe user can play it in the Frame window. Use frame_view to check frames yourself.`)];
+      return [text(`Rendered: ${file}\nMeasured: ${info.width}×${info.height}, ${info.duration}s, ${(r.bytes / 1e6).toFixed(1)} MB${loud ? `, ${loud.lufs} LUFS integrated, true peak ${loud.true_peak_db} dBFS` : ''}.${cacheInfo ? `\nSegment cache: ${cacheInfo.segments} segments, ${cacheInfo.hits} reused, ${cacheInfo.misses} rendered, ${cacheInfo.ms} ms.` : ''}${fx.count ? `\nDrew ${fx.count} new effect frame(s) with ui/effects.js in headless Chrome.` : ''}${[...g.warnings, ...cutoffLines(speechCutoffs(p, loadEnv(p)), tc), ...deadAirLines(deadAir(p, loadEnv(p)), tc), ...(missing.length ? [`${missing.length} text clip(s) left out of this render on request (allow_missing_text): ${reason}`] : []), ...fx.problems].map((w) => '\n⚠ ' + w).join('')}\nThe user can play it in the Frame window. Use frame_view to check frames yourself.`)];
     } catch (e) {
       Object.assign(r, { status: 'failed', error: e.message }); p.status = { state: 'idle', label: 'Render failed' };
       feed(p, { kind: 'render', text: 'Render failed: ' + e.message.slice(-300), renderId: r.id }); emit(p);
@@ -995,7 +1097,57 @@ const handlers = {
   },
 };
 
-const MUTATING = new Set(['frame_pack', 'frame_import', 'frame_edit', 'frame_cut_silence', 'frame_render', 'frame_step', 'frame_transcribe', 'frame_camera_move', 'frame_cutout']);
+const MUTATING = new Set(['frame_pack', 'frame_import', 'frame_edit', 'frame_cut_silence', 'frame_render', 'frame_step', 'frame_transcribe', 'frame_camera_move', 'frame_cutout', 'frame_pile', 'frame_propose', 'frame_crew', 'frame_demo', 'frame_table']);
+
+function crewApi(p) {
+  return {
+    emit: () => emit(p),
+    note: (agent, role, kind, text) => { feed(p, { kind, agent, text }); noteActivity(p, { agent, role, kind, text }); emit(p); },
+    assignLanes: () => { assignLanes(p); emit(p); },
+    propose: async (proposal) => {
+      snapshot(p);
+      const result = commitProposal(p, proposal, { loadEnv: loadEnv(p) });
+      if (result.ok && !result.replay) {
+        for (const r of result.results || []) feed(p, { kind: 'op', op: 'propose', text: r.text, clipIds: r.clipIds, t: r.t, agent: proposal.agent });
+      }
+      refreshUsage(p); emit(p, result.clipIds ? { focus: { clipIds: result.clipIds, agent: proposal.agent } } : {});
+      return result;
+    },
+  };
+}
+
+async function setupDemo(a = {}) {
+  const kitDir = path.join(HOME, 'demo-kit');
+  const files = await synthesizeDemoKit(kitDir);
+  let p;
+  if (a.project_id) p = current(a.project_id);
+  else {
+    p = newProject({ name: a.name || 'FRAME Lego demo', aspect: '16:9', fps: 30 });
+    p.inbox = []; p.rasters = {}; projects.set(p.id, p); setCurrent(p.id);
+  }
+  ensurePile(p); ensureTable(p);
+  feed(p, { kind: 'plan', actor: 'frame', text: 'Demo Lego Pile: synthesized colour clips, overlays, titles, SFX and a music bed. No API keys.' });
+  emit(p);
+  for (const item of files) {
+    const as = await importOne(p, item.path, { prepare: false, why: 'Demo pile piece' });
+    registerPiece(p, {
+      ...item.piece, asset: as.id, duration: item.piece.duration ?? as.duration,
+      width: as.width, height: as.height, quantity: { stock: item.piece.stock || 1 },
+    });
+  }
+  indexBuiltins(p); assignLanes(p); refreshUsage(p); emit(p);
+  await ensureWindow();
+  let crew = null, render = null;
+  if (a.run_crew !== false) {
+    const api = crewApi(p);
+    crew = await runCrew(p, api, { pace: a.pace ?? PACE });
+  }
+  if (a.render) {
+    const out = await handlers.frame_render({ project_id: p.id, quality: 'draft', cache: true, output_dir: a.output_dir, loudnorm: false });
+    render = out[0].text;
+  }
+  return `Demo ready at ${BASE}\nProject ${p.id} · pile ${Object.keys(p.pile.pieces).length} pieces${crew ? ` · crew ${crew.clips} clips · ${round(crew.duration, 2)}s · QA ${crew.qa.pass ? 'pass' : 'revise'}` : ''}${render ? `\n${render}` : ''}`;
+}
 let chain = Promise.resolve();
 async function callTool(name, args) {
   const h = handlers[name];
@@ -1026,6 +1178,10 @@ async function callTool(name, args) {
 async function uiAction(b) {
   const p = b.project ? load(b.project) : currentId ? load(currentId) : null;
   if (b.action === 'open') { if (load(b.id)) { setCurrent(b.id); emit(null); } return { ok: true }; }
+  if (b.action === 'run_demo') {
+    setupDemo({ run_crew: true, render: !!b.render, pace: PACE }).catch((e) => { try { const cur = current(); feed(cur, { kind: 'note', text: `Demo failed: ${e.message}` }); emit(cur); } catch {} });
+    return { ok: true, started: true };
+  }
   if (!p) return { error: 'no project' };
   const say = (kind, t) => { p.inbox.push({ id: uid('i_'), ts: Date.now(), kind, text: t }); };
   const uiAuthor=b.test_context==='automated-ui-check'?{type:'agent',name:'Codex UI check',method:b.surface==='canvas'?'Canvas controls (automated check)':'Inspector / timeline (automated check)'}:{type:'human',name:'You',method:b.surface==='canvas'?'Canvas controls':'Inspector / timeline'};
@@ -1043,6 +1199,8 @@ async function uiAction(b) {
       for (const op of b.ops || []) {
         try {
           const r = applyRevision(p, op, { loadEnv: loadEnv(p) }, author);
+          stampClipMeta(p, r.clipIds, op, promptJob?.cursor);
+          bumpTracks(p, tracksTouched(p, [op]), { human: !promptJob });
           const entry = feed(p, { revisionId:r.revision?.id, actor: promptJob?'frame':'user', agent:promptJob?.cursor, kind: 'op', op: op.op, text: r.text, clipIds: r.clipIds, t: r.t });
           if (promptJob) {
             promptRunner.done(p,promptJob,r.revision);
@@ -1064,6 +1222,18 @@ async function uiAction(b) {
     case 'save_clip': return saveClipToLibrary(p, b.id, b.label);
     case 'pack_use': { try { const pk = packs.getPack(b.pack); const as = await importOne(p, packs.packFile(pk, b.item), { actor: 'user', why: `From audio pack "${pk.name}"` }); as.pack = { pack: pk.id, item: b.item }; say('manual edit', `User added ${pk.name} / ${b.item} from the audio pack`); } catch (e) { return { error: e.message }; } break; }
     case 'import': { for (const f of b.paths || []) { try { await importOne(p, f, { actor: 'user' }); say('manual edit', `User imported ${f}`); } catch (e) { return { error: e.message }; } } break; }
+    case 'pile_place': {
+      try {
+        const r = await handlers.frame_pile({ project_id: p.id, action: 'place', id: b.id, start: b.start, track: b.track, duration: b.duration });
+        say('manual edit', r[0].text.split('\n')[0]);
+        return { ok: true, text: r[0].text };
+      } catch (e) { return { error: e.message }; }
+    }
+    case 'run_crew': {
+      handlers.frame_crew({ project_id: p.id }).catch((e) => { feed(p, { kind: 'note', text: `Crew failed: ${e.message}` }); emit(p); });
+      return { ok: true, started: true };
+    }
+    case 'qa': { const report = critique(p); feed(p, { kind: 'decision', agent: 'QA Critic', text: describeQa(report) }); emit(p); return { ok: true, report }; }
   }
   emit(p);
   return { ok: true };
@@ -1100,12 +1270,13 @@ export function startDaemon() {
       const url = new URL(req.url, BASE); const parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
       if (req.method === 'GET') {
         if (url.pathname === '/') return sendFile(req, res, path.join(UI_DIR, 'index.html'));
-        if (['app.js', 'text-draw.js', 'effects.js', 'live-graphics.js', 'timeline-groups.js', 'revision-controls.js', 'canvas-geometry.js', 'clip-move.js', 'official-brand-assets.js', 'fx-render.html', 'style.css', 'favicon.svg'].includes(parts[0]) && parts.length === 1) return sendFile(req, res, path.join(UI_DIR, parts[0]));
+        if (['app.js', 'text-draw.js', 'effects.js', 'live-graphics.js', 'timeline-groups.js', 'revision-controls.js', 'canvas-geometry.js', 'clip-move.js', 'official-brand-assets.js', 'pile-panel.js', 'fx-render.html', 'style.css', 'favicon.svg'].includes(parts[0]) && parts.length === 1) return sendFile(req, res, path.join(UI_DIR, parts[0]));
         if ((parts[0] === 'fxin' || (parts[0] === 'api' && parts[1] === 'fxjob')) && await handleJobRequest(req, res, parts, body)) return;
         if (url.pathname === '/api/ping') return json(res, { name: 'frame', version: VERSION, pid: process.pid, clients: clients.size });
         if (url.pathname === '/api/packs') return json(res, { packs: packs.listPacks() });
         if (parts[0] === 'pack' && parts.length === 3) { const pk = packs.getPack(parts[1]); const f = pk && pk.items.find((i) => i.file === parts[2]); return f ? sendFile(req, res, path.join(HOME, 'packs', pk.id, f.file), 'private, max-age=3600') : res.writeHead(404).end(); }
         if (url.pathname === '/api/tools') return json(res, { tools: TOOLS, instructions: INSTRUCTIONS });
+        if (url.pathname === '/api/pile') { const p = currentId ? load(currentId) : null; if (!p) return json(res, { pieces: [], facets: {} }); ensurePile(p); refreshUsage(p); return json(res, { pieces: Object.values(p.pile.pieces), facets: facetSummary(p), table: tableStatus(p) }); }
         if (url.pathname === '/api/events') {
           res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
           clients.add(res); req.on('close', () => clients.delete(res));

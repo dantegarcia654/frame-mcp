@@ -118,7 +118,12 @@ Projects live in `~/.frame`. Renders go to `~/Movies/Frame` (`~/Videos/Frame` on
 | `frame_profile` | Shows or lists style profiles: your editing rules, shared by every AI and every copy of Frame. |
 | `frame_wait` | Waits for you when Claude asked a question or was paused. |
 | `frame_history` | Undo / redo. |
-| `frame_render` | Renders H.264/AAC MP4 through ffmpeg; reports measured size, duration and loudness. |
+| `frame_render` | Renders H.264/AAC MP4 through ffmpeg; reports measured size, duration and loudness. Draft exports reuse unchanged cached segments. |
+| `frame_pile` | Search, inspect, register and place Lego Pile pieces by colour, size, type, quantity and tags. |
+| `frame_propose` | Commit a revision-checked, idempotent multi-bot proposal. Lane conflicts, stale revisions and Pause are reported. |
+| `frame_table` | Read lane owners, revisions, receipts, crew state and the bot activity feed. |
+| `frame_qa` | Critique pacing, coverage, audio, titles and palette; return revision tasks. |
+| `frame_crew` / `frame_demo` | Run the seven-bot demo crew, or synthesize the self-contained demo pile and assemble it live. `npm run demo` does the same from a shell. |
 
 ## Decision sheet (optional)
 

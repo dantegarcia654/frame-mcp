@@ -43,7 +43,7 @@ const TEXT_DEFAULT = { content: '', size: 0.055, color: '#ffffff', stroke: '#000
 const TEXT_KEYS = Object.keys(TEXT_DEFAULT);
 // Everything update_clip can change. Anything else is rejected instead of silently ignored, so a "✓" always means it happened.
 const UPDATE_KEYS = [...CLIP_PROPS, 'duration', 'grade', 'key', 'text', 'style', 'params', 'source', 'move'];
-const OP_META = ['op', 'id', 'why', 'agent', 'ripple'];
+const OP_META = ['op', 'id', 'why', 'agent', 'ripple', 'pieceId', 'role'];
 
 function setProps(p, c, a) {
   for (const k of CLIP_PROPS) if (a[k] !== undefined && a[k] !== null) c[k] = a[k];
@@ -98,6 +98,9 @@ function addClip(p, a) {
   if (asset.kind !== 'audio') Object.assign(c, { fit: 'cover', scale: 1, x: 0, y: 0, opacity: 1 });
   const start = a.start === undefined || a.start === null || a.start === 'append' ? trackEnd(p, track) : a.start;
   setProps(p, c, { ...a, start, track });
+  if (a.pieceId) c.pieceId = a.pieceId;
+  if (a.agent) c.agent = a.agent;
+  if (a.role) c.role = a.role;
   p.clips.push(c);
   return c;
 }
@@ -219,6 +222,9 @@ export function applyOp(p, a, ctx = {}) {
       const track = a.track || 'T1'; ensureTrack(p, track);
       const c = { id: uid('c_'), kind: 'text', track, start: 0, in: 0, out: 2, speed: 1, opacity: 1, text: { ...TEXT_DEFAULT } };
       setProps(p, c, { duration: 2, ...a, start: a.start ?? trackEnd(p, track), track });
+      if (a.pieceId) c.pieceId = a.pieceId;
+      if (a.agent) c.agent = a.agent;
+      if (a.role) c.role = a.role;
       p.clips.push(c);
       return { text: `Text ${label(p, c)} on ${c.track} at ${tc(c.start)} for ${round(dur(c), 2)}s`, clipIds: [c.id], t: c.start };
     }
@@ -240,6 +246,9 @@ export function applyOp(p, a, ctx = {}) {
       const track = a.track || 'V2'; ensureTrack(p, track);
       const c = { id: uid('c_'), kind: 'effect', track, start: 0, in: 0, out: 1.5, speed: 1, opacity: 1, source: a.source || 'V1', effect: { type, params: effectParams(type, a.params) } };
       setProps(p, c, { ...a, start: snap(a.start), duration: Math.max(1 / fps, snap(a.duration ?? 1.5)), track, params: undefined, source: undefined });
+      if (a.pieceId) c.pieceId = a.pieceId;
+      if (a.agent) c.agent = a.agent;
+      if (a.role) c.role = a.role;
       p.clips.push(c);
       const needs = EFFECTS[type].needs === 'cutout' ? ' · needs a cutout of the footage under it' : '';
       return { text: `Effect ${label(p, c)} on ${c.track} at ${tc(c.start)} for ${round(dur(c), 2)}s, reading ${c.source}${needs}`, clipIds: [c.id], t: c.start };
