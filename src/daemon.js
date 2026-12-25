@@ -27,6 +27,7 @@ import { critique, describeQa } from './qa.js';
 import { runCrew } from './crew.js';
 import { synthesizeDemoKit } from './demo-kit.js';
 import { renderCached } from './segment-cache.js';
+import { published, safeId, assertSafeId, assertImportPath, assertOutputDir, localHostAllowed, publishedViewer, insideHome } from './guard.js';
 
 const UI_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'ui');
 const PACE = Number(process.env.FRAME_PACE ?? 140);
@@ -38,7 +39,7 @@ let currentId = null;
 let lastCallAt = 0;
 
 // ───────────────────────── storage
-const pdir = (id) => mkdirp(path.join(HOME, 'projects', id));
+const pdir = (id) => mkdirp(path.join(HOME, 'projects', assertSafeId(id, 'project id')));
 const cacheFile = (p, name) => path.join(mkdirp(path.join(pdir(p.id), 'cache')), name);
 // Atomic: write a temp file, then rename over project.json. A full disk then fails the save, never empties the project.
 function save(p) {
@@ -47,6 +48,7 @@ function save(p) {
   catch (e) { try { fs.rmSync(tmp, { force: true }); } catch {} console.error(`Frame could not save ${p.id}: ${e.message}`); p.saveError = e.code || e.message; }
 }
 function load(id) {
+  if (!safeId(id)) return null;
   if (projects.has(id)) return projects.get(id);
   const file = path.join(HOME, 'projects', id, 'project.json');
   if (!fs.existsSync(file)) return null;
@@ -236,7 +238,7 @@ function transcriptLines(words) {
 }
 
 async function importOne(p, file, opts) {
-  file = path.resolve(file.replace(/^~(?=[\\/])/, os.homedir()));
+  file = assertImportPath(path.resolve(file.replace(/^~(?=[\\/])/, os.homedir())));
   if (!fs.existsSync(file)) throw new Error(`File not found: ${file}`);
   const existing = Object.values(p.assets).find((a) => a.path === file);
   if (existing) return existing;
@@ -630,7 +632,7 @@ const handlers = {
     const p = current(a.project_id);
     let files = [];
     for (const f of a.paths || []) {
-      const abs = path.resolve(String(f).replace(/^~(?=[\\/])/, os.homedir()));
+      const abs = assertImportPath(path.resolve(String(f).replace(/^~(?=[\\/])/, os.homedir())));
       if (fs.existsSync(abs) && fs.statSync(abs).isDirectory()) files.push(...fs.readdirSync(abs).filter((n) => media.kindFromExt(n)).sort().map((n) => path.join(abs, n)));
       else files.push(abs);
     }
@@ -1064,7 +1066,7 @@ const handlers = {
     const n = p.renders.length + 1;
     const safe = p.name.replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-') || 'frame';
     const videos = ['Movies', 'Videos'].map((d) => path.join(os.homedir(), d)).find((d) => fs.existsSync(d)); // macOS, Windows
-    const outDir = mkdirp(a.output_dir ? path.resolve(a.output_dir.replace(/^~(?=[\\/])/, os.homedir())) : path.join(videos || os.homedir(), 'Frame'));
+    const outDir = mkdirp(a.output_dir ? assertOutputDir(a.output_dir) : (published() ? path.join(HOME, 'renders') : path.join(videos || os.homedir(), 'Frame')));
     const file = path.join(outDir, `${safe}_v${n}${quality === 'draft' ? '_draft' : ''}.mp4`);
     const g = buildGraph(pv, { rasters: p.rasters, effects: fx.drawn, assetPath: assetPath(p), scale: quality === 'draft' ? 0.5 : 1, loudnorm: a.loudnorm !== false });
     const r = { id: 'r' + n, status: 'rendering', progress: 0, file, quality, startedAt: Date.now(), timelineVersion: p.version };
@@ -1261,13 +1263,19 @@ const json = (res, obj, code = 200) => { res.writeHead(code, { 'Content-Type': '
 export function startDaemon() {
   mkdirp(HOME);
   try { currentId = JSON.parse(fs.readFileSync(path.join(HOME, 'state.json'), 'utf8')).current; if (!load(currentId)) currentId = null; } catch {}
-  const allowed = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`]);
+  const listenPort = published() ? Number(process.env.PORT || PORT) : PORT;
   const server = http.createServer(async (req, res) => {
     try {
-      // Only this machine's own Frame page may talk to the daemon.
-      if (!allowed.has(req.headers.host)) return res.writeHead(403).end('forbidden');
-      if (req.headers.origin && !allowed.has(req.headers.origin.replace(/^https?:\/\//, ''))) return res.writeHead(403).end('forbidden');
-      const url = new URL(req.url, BASE); const parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
+      // Local Frame only talks to its own page. A published app trusts the host gate and the signed viewer.
+      if (!published()) {
+        if (!localHostAllowed(req, PORT)) return res.writeHead(403).end('forbidden');
+      } else if (req.url !== '/' && !String(req.url || '').startsWith('/favicon')) {
+        const viewer = await publishedViewer(req);
+        if (!viewer.verified) return json(res, { error: 'unauthorized', reason: viewer.reason }, 401);
+      }
+      const url = new URL(req.url, `http://${req.headers.host || '127.0.0.1'}`); const parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
+      if (parts[1] && ['media', 'matte', 'track', 'thumbs', 'env', 'cache', 'render'].includes(parts[0]) && !safeId(parts[1])) return res.writeHead(404).end('not found');
+      if (parts[2] && ['media', 'matte', 'track'].includes(parts[0]) && !safeId(parts[2])) return res.writeHead(404).end('not found');
       if (req.method === 'GET') {
         if (url.pathname === '/') return sendFile(req, res, path.join(UI_DIR, 'index.html'));
         if (['app.js', 'text-draw.js', 'effects.js', 'live-graphics.js', 'timeline-groups.js', 'revision-controls.js', 'canvas-geometry.js', 'clip-move.js', 'official-brand-assets.js', 'pile-panel.js', 'fx-render.html', 'style.css', 'favicon.svg'].includes(parts[0]) && parts.length === 1) return sendFile(req, res, path.join(UI_DIR, parts[0]));
@@ -1291,13 +1299,13 @@ export function startDaemon() {
           res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'no-store' }); return res.end(b);
         }
         const p = parts[1] && load(parts[1]);
-        if (p && parts[0] === 'media') { const a = p.assets[parts[2]]; if (!a) return res.writeHead(404).end(); return sendFile(req, res, a.proxy ? cacheFile(p, `${a.id}.proxy.mp4`) : a.path, 'private, max-age=3600'); }
+        if (p && parts[0] === 'media') { const a = p.assets[parts[2]]; if (!a) return res.writeHead(404).end(); const file = a.proxy ? cacheFile(p, `${a.id}.proxy.mp4`) : a.path; if (published() && !insideHome(file)) return res.writeHead(404).end('not found'); return sendFile(req, res, file, 'private, max-age=3600'); }
         if (p && parts[0] === 'matte') { const a = p.assets[parts[2]]; if (!a?.cutout) return res.writeHead(404).end(); return sendFile(req, res, matteFile(p)(a), 'private, max-age=3600'); }
         if (p && parts[0] === 'track') { const a = p.assets[parts[2]]; if (!a?.cutout) return res.writeHead(404).end(); return sendFile(req, res, cacheFile(p, `${a.id}.track.json`), 'private, max-age=3600'); }
         if (p && parts[0] === 'thumbs') return sendFile(req, res, cacheFile(p, `${path.basename(parts[2])}.thumbs.jpg`), 'private, max-age=3600');
         if (p && parts[0] === 'env') return sendFile(req, res, cacheFile(p, `${path.basename(parts[2])}.env.json`), 'private, max-age=3600');
         if (p && parts[0] === 'cache') return sendFile(req, res, cacheFile(p, path.basename(parts[2])), 'private, max-age=3600');
-        if (p && parts[0] === 'render') { const r = p.renders.find((x) => x.id === parts[2]); if (!r?.file) return res.writeHead(404).end(); return sendFile(req, res, r.file); }
+        if (p && parts[0] === 'render') { const r = p.renders.find((x) => x.id === parts[2]); if (!r?.file) return res.writeHead(404).end(); if (published() && !insideHome(r.file)) return res.writeHead(404).end('not found'); return sendFile(req, res, r.file); }
         return res.writeHead(404).end('not found');
       }
       if (req.method === 'POST') {
@@ -1309,7 +1317,7 @@ export function startDaemon() {
           genPreview.set(id, await body(req, 4e6)); j.previewV++; j.updatedAt = Date.now(); emitGen(); return json(res, { ok: true });
         }
         if (url.pathname === '/api/raster') {
-          const p = load(url.searchParams.get('project')); const id = url.searchParams.get('clip');
+          const p = safeId(url.searchParams.get('project')) ? load(url.searchParams.get('project')) : null; const id = url.searchParams.get('clip');
           const c = p?.clips.find((x) => x.id === id); if (!c) return json(res, { error: 'no clip' }, 404);
           // The window says which text and style it drew. Store the upload under that key, and only if it is still the clip's
           // current text and style: a slow upload of an older look must never be stamped as current.
@@ -1321,13 +1329,13 @@ export function startDaemon() {
           save(p); return json(res, { ok: true });
         }
         if (parts[0] === 'api' && parts[1] === 'fxjob' && await handleJobRequest(req, res, parts, body)) return;
-        if (url.pathname === '/api/shutdown') { json(res, { ok: true }); setTimeout(() => process.exit(0), 100); return; }
+        if (url.pathname === '/api/shutdown') { if (published()) return json(res, { error: 'shutdown is disabled on the published app' }, 403); json(res, { ok: true }); setTimeout(() => process.exit(0), 100); return; }
       }
       res.writeHead(404).end('not found');
     } catch (e) { try { json(res, { error: e.message }, 500); } catch {} }
   });
   server.on('error', (e) => { console.error(e.code === 'EADDRINUSE' ? `Frame is already running on port ${PORT}.` : e.message); process.exit(1); });
-  server.listen(PORT, '127.0.0.1', () => console.error(`Frame ${VERSION} · ${BASE} · data in ${HOME}`));
+  server.listen(listenPort, published() ? '0.0.0.0' : '127.0.0.1', () => console.error(`Frame ${VERSION} · ${published() ? `0.0.0.0:${listenPort}` : BASE} · data in ${HOME}`));
   // Build the on-device speech tool in the background at start, so the first import doesn't wait for the compile.
   media.transcriber().then((t) => console.error(`transcripts: ${t ? t.label : 'no engine (macOS 26 + swiftc, or Whisper)'}`)).catch(() => {});
   setInterval(() => { for (const c of clients) c.write(': keepalive\n\n'); }, 20000).unref();
