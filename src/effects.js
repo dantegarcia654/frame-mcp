@@ -202,7 +202,7 @@ async function drawOne(chrome, spec, files, out, onFrame) {
       jobs.set(id, job);
       const timer = setTimeout(() => job.finish(new Error(`headless Chrome drew ${job.received.size} of ${n} effect frames in ${Math.round(timeoutMs / 1000)}s and then stopped`)), timeoutMs);
       // A throwaway profile, so this never touches the user's own browser profile or sessions.
-      proc = spawn(chrome, ['--headless=new', '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--hide-scrollbars', '--mute-audio',
+      proc = spawn(chrome, ['--headless=new', '--no-sandbox', '--disable-dev-shm-usage', '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--hide-scrollbars', '--mute-audio',
         '--disable-background-timer-throttling', '--disable-renderer-backgrounding', `--user-data-dir=${profile}`, `${BASE}/fx-render.html?job=${id}`], { stdio: ['ignore', 'ignore', 'pipe'] });
       let err = ''; proc.stderr.on('data', (d) => { err = (err + d).slice(-1200); });
       proc.on('error', (e) => job.finish(new Error('could not start headless Chrome: ' + e.message)));

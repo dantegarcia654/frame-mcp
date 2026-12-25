@@ -5,6 +5,7 @@ import { timelineRows } from './timeline-groups.js';
 // Frame UI. Shows the daemon's project state live, previews the timeline in real time, and lets the human edit the same timeline.
 import { drawText, rasterText, textKey, reflowLines } from './text-draw.js';
 import { EFFECTS, drawEffect, trackAt, placeRect, mapBox, effectTime } from './effects.js';
+import { mountPilePanel, renderActivity } from './pile-panel.js';
 const $ = (s) => document.querySelector(s);
 const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; };
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -28,6 +29,7 @@ let playing = false, playT0 = 0, playW0 = 0;
 let sel = null;          // selected clip id
 let pps = 40, autoFit = true;
 let known = new Set(), knownFeed = new Set(), firstState = true;
+const pileUi = mountPilePanel({ $, el, esc, post, getProject: () => P, getTime: () => T });
 let drag = null;         // in-progress manual drag (overrides server state for one clip)
 let renderView = null;   // render id being played
 const envCache = {};
@@ -54,7 +56,7 @@ function onState(m) {
   for (const c of P.clips) byTrack.get(c.track)?.push(c);
   previewTracks = [...byTrack].sort(([a],[b]) => order(a)-order(b)).map(([,list])=>list.sort((a,b)=>a.start-b.start));
   const layout = JSON.stringify([P.tracks, P.markers, P.clips.map(c=>[c.id,c.track,c.start,c.in,c.out,c.speed,c.label])]);
-  renderBin(); renderGen(); renderSteps(); renderFeed();
+  renderBin(); renderGen(); renderSteps(); renderFeed(); pileUi.render(); renderActivity({ $, el, esc, project: P });
   if (switched || layout !== timelineLayoutKey) {
     timelineLayoutKey = layout;
     renderTimeline();
@@ -320,7 +322,8 @@ function renderTimeline() {
   for (const item of timelineRows(P,expandedGraphicGroups)) {
     if(item.kind === 'track') {
       const t=item.track;
-      const h = el('div', '', esc(P.trackLabels?.[t] || ({V1:'Footage',T1:'Captions',A1:'Audio'}[t]) || t)); h.title = `${t} · ${P.trackLabels?.[t] || t}`; h.style.height = `${laneH(t)}px`; heads.append(h);
+      const owner = P.table?.lanes?.[t];
+      const h = el('div', '', esc(P.trackLabels?.[t] || ({V1:'Footage',T1:'Captions',A1:'Audio'}[t]) || t) + (owner ? ` · ${owner}` : '')); h.title = `${t} · ${P.trackLabels?.[t] || t}${owner ? ` · ${owner} lane` : ''}`; h.style.height = `${laneH(t)}px`; heads.append(h);
       const lane = el('div', 'lane'); lane.style.height = `${laneH(t)}px`; lane.dataset.track = t; rows.append(lane);
       for (const raw of P.clips.filter((c) => c.track === t)) lane.append(clipEl(raw, laneH(t)));
     } else {
@@ -630,6 +633,9 @@ function delSel(ripple) { if (sel) post({ action: 'ops', ops: [{ op: 'delete_cli
 
 // ───────────────────────── header actions + keys
 $('#pause').onclick = () => P && post({ action: P.paused ? 'resume' : 'pause' });
+$('#runDemo').onclick = () => post({ action: 'run_demo' });
+$('#runQa').onclick = () => P && post({ action: 'qa' });
+$('#renderCached').onclick = () => P && post({ action: 'render', quality: 'draft' });
 $('#undo').onclick = () => post({ action: 'undo' }); $('#redo').onclick = () => post({ action: 'redo' });
 $('#render').onclick = () => P && post({ action: 'render', quality: 'final' });
 $('#play').onclick = () => togglePlay();

@@ -12,7 +12,7 @@ const DRAW_JS = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'u
 const CANDIDATES = {
   darwin: ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/Applications/Chromium.app/Contents/MacOS/Chromium',
     '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge', '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser'],
-  linux: ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser', 'microsoft-edge'],
+  linux: ['/opt/google/chrome/chrome', '/usr/bin/google-chrome-stable', 'google-chrome-stable', 'chromium', 'chromium-browser', 'google-chrome', 'microsoft-edge'],
   win32: [`${process.env['PROGRAMFILES'] || 'C:\\Program Files'}\\Google\\Chrome\\Application\\chrome.exe`, `${process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)'}\\Microsoft\\Edge\\Application\\msedge.exe`],
 };
 
@@ -56,7 +56,7 @@ try {
 </script>`;
     const file = path.join(dir, 'text.html'); fs.writeFileSync(file, page);
     // A throwaway profile, so this never touches the user's own browser profile or sessions.
-    const args = ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--hide-scrollbars',
+    const args = ['--headless=new', '--disable-gpu', '--no-sandbox', '--disable-dev-shm-usage', '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--hide-scrollbars',
       `--user-data-dir=${path.join(dir, 'profile')}`, '--virtual-time-budget=5000', '--dump-dom', 'file://' + file];
     const html = await new Promise((resolve, reject) => {
       const p = spawn(chrome, args, { stdio: ['ignore', 'pipe', 'pipe'] });
