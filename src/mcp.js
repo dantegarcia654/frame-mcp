@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import readline from 'node:readline';
-import { VERSION, BASE, sleep } from './util.js';
+import { VERSION, BASE, sleep, uid } from './util.js';
 import { TOOLS, INSTRUCTIONS } from './tools.js';
 
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'frame.js');
@@ -22,14 +22,17 @@ export async function ensureDaemon() {
   throw new Error(`Frame could not start its local service on ${BASE}. Is another program using that port? Set FRAME_PORT to change it.`);
 }
 
-export async function call(name, args) {
+export async function call(name, args, session) {
   await ensureDaemon();
-  const r = await fetch(`${BASE}/api/call`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, arguments: args }) });
+  const headers = { 'Content-Type': 'application/json' };
+  if (session) headers['X-Frame-Session'] = session;
+  const r = await fetch(`${BASE}/api/call`, { method: 'POST', headers, body: JSON.stringify({ name, arguments: args }) });
   return r.json();
 }
 
 export function startMcp() {
   const send = (m) => process.stdout.write(JSON.stringify(m) + '\n');
+  const session = uid('mcp_');
   ensureDaemon().catch(() => {});
   const rl = readline.createInterface({ input: process.stdin });
   rl.on('line', async (line) => {
@@ -43,7 +46,7 @@ export function startMcp() {
         case 'ping': return reply({});
         case 'tools/list': return reply({ tools: TOOLS });
         case 'tools/call': {
-          try { return reply(await call(m.params.name, m.params.arguments || {})); }
+          try { return reply(await call(m.params.name, m.params.arguments || {}, session)); }
           catch (e) { return reply({ content: [{ type: 'text', text: `Frame error: ${e.message}` }], isError: true }); }
         }
         case 'resources/list': return reply({ resources: [] });

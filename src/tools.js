@@ -4,7 +4,7 @@ export const INSTRUCTIONS = `Frame is a live editing room. The user watches a re
 USE FRAME FOR EVERY VIDEO EDITING TASK. The moment the user asks to edit, cut, assemble, caption, grade or render a video, call frame_start FIRST — before analysing anything — so the window is open while you think. Do not edit video with hidden shell scripts when Frame can do it.
 
 How to work:
-1. frame_start → opens the window. Pass your plan.
+1. frame_start → opens the window. Pass your plan. frame_start without project_id creates a NEW project. To join a project another agent already opened, call frame_start {action:"list"} and then frame_start {project_id}. An MCP session stays on the project it started or reopened, even if another agent opens a different one.
 2. frame_import the footage. Frame measures it (duration, loudness, silences) and returns the numbers. If the result includes a decision sheet (model-guessed role, hook and steadiness per clip), plan from it instead of viewing every clip, and frame_view only the clips marked REVIEW. frame_decide asks your own questions across many clips at once. For a templated story cut, frame_swarm builds it in seconds; then direct it (strips → direct) before showing it.
 3. To cut dead air / silences / pauses, call frame_cut_silence — one call, never hand-built. frame_transcribe for speech. Use frame_view to actually look at frames.
 4. Think out loud with frame_note (kind "thinking" / "decision") — short, specific, one idea each. This is what removes the black box; do it before each batch of edits.
@@ -13,7 +13,7 @@ How to work:
 7. Effects (clone row, text behind the person, orbiting text, rack focus, code body, letter window, tracking box, impact frame, comment drop, blow away, agent swarm) are clips too: frame_effects lists them and their settings; effects that need the person cut out need frame_cutout on that footage first. Add them with frame_edit add_effect — never fake an effect with an outside script.
 8. frame_view the composited result at a few timestamps before you render. frame_render when it is right.
 
-The user's hands are on the same timeline. EVERY tool result may end with a "FROM THE USER" block — messages typed in Frame, manual trims/moves, pause. Treat that as the user speaking to you: obey it before continuing. If you are paused, stop and call frame_wait.
+The user's hands are on the same timeline. EVERY tool result may end with a "FROM THE USER" block — messages typed in Frame, manual trims/moves, pause. Each MCP session receives that block once; another agent reading it does not hide it from you. Treat that as the user speaking to you: obey it before continuing. If you are paused, stop and call frame_wait. After any other agent's edit, re-read clip ids with frame_state before trimming or updating them.
 
 Magnetic timeline: clips on V1 stay packed. Trimming, extending, deleting or dragging a V1 clip ripples everything after it, so there are never gaps or overlaps to fix (pass ripple:false on an op to opt out, or set_project {magnetic:false} to turn it off). Prefer trim_clip / extend_clip over hand-editing in/out.\n\nUnits: all times are seconds. Clips have "start" (timeline), "in"/"out" (source). Tracks: V1 is the base video layer, V2/V3 stack on top, T1 is text, A1–A3 are audio-only. Video clips carry their own audio.
 Be honest: Frame's numbers are measured. Never tell the user something was checked unless a tool result shows it.
@@ -29,13 +29,13 @@ export const TOOLS = [
   { name:'frame_revisions', description:'Read the same persistent revision history the human sees, or revert one visual revision. Checks changed properties and preserves unrelated later edits; conflicts are reported.', inputSchema:{type:'object',properties:{...pid,action:{type:'string',enum:['list','revert']},revision_id:{type:'string'},limit:{type:'number'},agent:{type:'string'}}} },
   {
     name: 'frame_start',
-    description: 'Open the Frame window and start (or reopen) an editing session. ALWAYS call this first on any video editing task, before analysing footage, so the user sees the editor immediately. Returns the project and the local URL.',
+    description: 'Open the Frame window and start (or reopen) an editing session. ALWAYS call this first on any video editing task, before analysing footage, so the user sees the editor immediately. Without project_id this CREATES a new project. To join a project that is already open, list projects and pass project_id. Returns the project and the local URL.',
     inputSchema: { type: 'object', properties: {
       name: { type: 'string', description: 'Project name, e.g. "Zenzap reel v2".' },
       aspect: { type: 'string', description: '"9:16" (default), "16:9", "1:1", "4:5", "4:3" or "WIDTHxHEIGHT".' },
       fps: { type: 'number', description: 'Default 30.' },
       plan: { type: 'string', description: 'Your editing plan in a few lines. Shown to the user at the top of the feed.' },
-      project_id: { type: 'string', description: 'Reopen an existing project instead of creating one.' },
+      project_id: { type: 'string', description: 'Reopen an existing project instead of creating one. Required when joining an edit another agent already started.' },
       action: { type: 'string', enum: ['list'], description: '"list" returns saved projects without opening anything.' },
       profile: { type: 'string', description: 'Style profile name: a plain-text file ~/.frame/profiles/<name>.md shared by every AI and every Frame install. Default "default" (used only if that file exists). Its rules are returned and must be followed.' },
     } },
@@ -238,7 +238,7 @@ The swarm knows what a shot shows, not which moment is best: always do the Direc
   },
   {
     name: 'frame_history',
-    description: 'Undo or redo the last batch of timeline changes (yours or the user\'s).',
+    description: 'Undo or redo the last batch of timeline changes (yours, another agent\'s, or the user\'s). The result names whose batch was undone. Re-read the timeline afterwards: clip ids may have changed.',
     inputSchema: { type: 'object', required: ['action'], properties: { action: { type: 'string', enum: ['undo', 'redo'] }, ...why, ...pid } },
   },
   {
