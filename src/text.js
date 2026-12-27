@@ -12,7 +12,10 @@ const DRAW_JS = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'u
 const CANDIDATES = {
   darwin: ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/Applications/Chromium.app/Contents/MacOS/Chromium',
     '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge', '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser'],
-  linux: ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser', 'microsoft-edge'],
+  // Prefer the real binary. PATH names can resolve to a wrapper that keeps Chrome alive for remote debugging,
+  // which made --dump-dom hang until the text drawer timed out and captions never appeared.
+  linux: ['/opt/google/chrome/chrome', '/usr/lib/chromium/chromium', '/usr/lib/chromium-browser/chromium-browser',
+    'google-chrome-stable', 'chromium', 'chromium-browser', 'google-chrome', 'microsoft-edge'],
   win32: [`${process.env['PROGRAMFILES'] || 'C:\\Program Files'}\\Google\\Chrome\\Application\\chrome.exe`, `${process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)'}\\Microsoft\\Edge\\Application\\msedge.exe`],
 };
 
@@ -21,11 +24,35 @@ function onPath(name) {
   return null;
 }
 
+/** A PATH wrapper that pins a shared debugging profile never exits after --dump-dom. Skip those. */
+function usableChrome(file) {
+  if (!file || !fs.existsSync(file)) return null;
+  try {
+    const st = fs.statSync(file);
+    if (st.isFile() && st.size < 8192) {
+      const txt = fs.readFileSync(file, 'utf8');
+      if (/remote-debugging-port/.test(txt) && /user-data-dir=/.test(txt)) return null;
+    }
+  } catch {}
+  return file;
+}
+
 /** Absolute path of a Chromium-based browser, or null. FRAME_CHROME overrides the search. */
 export function findChrome() {
   if (process.env.FRAME_CHROME) return fs.existsSync(process.env.FRAME_CHROME) ? process.env.FRAME_CHROME : null;
-  for (const c of CANDIDATES[process.platform] || []) { const f = path.isAbsolute(c) ? (fs.existsSync(c) ? c : null) : onPath(c); if (f) return f; }
+  for (const c of CANDIDATES[process.platform] || []) {
+    const f = path.isAbsolute(c) ? (fs.existsSync(c) ? c : null) : onPath(c);
+    const ok = usableChrome(f); if (ok) return ok;
+  }
   return null;
+}
+
+/** Flags every headless Chrome Frame starts needs. Linux containers often cannot use the setuid sandbox. */
+export function chromeHeadlessArgs(profile) {
+  const args = ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--hide-scrollbars',
+    `--user-data-dir=${profile}`];
+  if (process.platform === 'linux') args.push('--no-sandbox', '--disable-dev-shm-usage');
+  return args;
 }
 
 const unescapeHtml = (s) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
@@ -56,16 +83,28 @@ try {
 </script>`;
     const file = path.join(dir, 'text.html'); fs.writeFileSync(file, page);
     // A throwaway profile, so this never touches the user's own browser profile or sessions.
-    const args = ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--hide-scrollbars',
-      `--user-data-dir=${path.join(dir, 'profile')}`, '--virtual-time-budget=5000', '--dump-dom', 'file://' + file];
+    const args = [...chromeHeadlessArgs(path.join(dir, 'profile')), '--virtual-time-budget=5000', '--dump-dom', 'file://' + file];
     const html = await new Promise((resolve, reject) => {
       const p = spawn(chrome, args, { stdio: ['ignore', 'pipe', 'pipe'] });
-      let out = '', err = '';
-      const t = setTimeout(() => { p.kill('SIGKILL'); reject(new Error(`headless Chrome did not finish drawing text within ${timeoutMs / 1000}s`)); }, timeoutMs);
-      p.stdout.on('data', (d) => { out += d; });
+      let out = '', err = '', settled = false;
+      const done = (fn, v) => { if (settled) return; settled = true; clearTimeout(t); fn(v); };
+      const dumpReady = () => /<pre id="out">([\s\S]*?)<\/pre>/.test(out) && /FRAMETEXT|FRAMEERR/.test(out);
+      const t = setTimeout(() => {
+        try { p.kill('SIGKILL'); } catch {}
+        if (dumpReady()) done(resolve, out);
+        else done(reject, new Error(`headless Chrome did not finish drawing text within ${timeoutMs / 1000}s`));
+      }, timeoutMs);
+      p.stdout.on('data', (d) => {
+        out += d;
+        // Some Chrome wrappers keep the process alive for remote debugging after --dump-dom has already printed the page.
+        if (dumpReady()) setTimeout(() => { try { p.kill('SIGKILL'); } catch {} }, 250);
+      });
       p.stderr.on('data', (d) => { err = (err + d).slice(-2000); });
-      p.on('error', (e) => { clearTimeout(t); reject(new Error('could not start headless Chrome: ' + e.message)); });
-      p.on('close', (code) => { clearTimeout(t); code === 0 || out ? resolve(out) : reject(new Error(`headless Chrome exited ${code}: ${err.slice(-400)}`)); });
+      p.on('error', (e) => done(reject, new Error('could not start headless Chrome: ' + e.message)));
+      p.on('close', (code) => {
+        if (dumpReady() || out) done(resolve, out);
+        else done(reject, new Error(`headless Chrome exited ${code}: ${err.slice(-400)}`));
+      });
     });
     // Only read the <pre> the page wrote into; the dumped DOM also contains the script source.
     const pre = html.match(/<pre id="out">([\s\S]*?)<\/pre>/); if (!pre) throw new Error('headless Chrome returned no page');

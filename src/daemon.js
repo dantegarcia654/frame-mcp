@@ -45,7 +45,7 @@ function load(id) {
   const file = path.join(HOME, 'projects', id, 'project.json');
   if (!fs.existsSync(file)) return null;
   const p = JSON.parse(fs.readFileSync(file, 'utf8'));
-  p.status = { state: 'idle', label: 'Idle' }; p.inbox ||= []; p.rasters ||= {};
+  p.status = { state: 'idle', label: 'Idle' }; p.inbox ||= []; p.inboxSeen ||= {}; p.rasters ||= {};
   projects.set(id, p); setImmediate(() => ensureProxies(p)); return p;
 }
 /** Backfill light preview proxies for big footage, one at a time in the background (never blocks the user). Renders still use the originals. */
@@ -104,7 +104,7 @@ async function drawEffects(p, { window: win, times, view } = {}) {
 function publicProject(p) {
   const assets = {};
   for (const a of Object.values(p.assets)) assets[a.id] = { ...a, transcript: a.transcript ? { engine: a.transcript.engine, words: a.transcript.words.length } : undefined };
-  return { ...p, assets, inbox: undefined, pending: (p.inbox || []).length, duration: projectDuration(p) };
+  return { ...p, assets, inbox: undefined, inboxSeen: undefined, pending: Math.max(0, (p.inbox || []).length - ((p.inboxSeen || {}).legacy || 0)), duration: projectDuration(p) };
 }
 function emit(p, extra) {
   if (p) { p.version++; save(p); }
@@ -164,18 +164,21 @@ function feed(p, e) {
   p.feed.push(entry); if (p.feed.length > 800) p.feed.splice(0, p.feed.length - 800);
   return entry;
 }
-function snapshot(p) {
+const timelineState = (p) => JSON.parse(JSON.stringify({ clips: p.clips, markers: p.markers, tracks: p.tracks, trackLabels: p.trackLabels, width: p.width, height: p.height, fps: p.fps }));
+function snapshot(p, meta = {}) {
   const h = history.get(p.id) || { undo: [], redo: [] }; history.set(p.id, h);
-  h.undo.push(JSON.stringify({ clips: p.clips, markers: p.markers, tracks: p.tracks, trackLabels: p.trackLabels, width: p.width, height: p.height, fps: p.fps }));
+  h.undo.push({ actor: meta.actor || 'unknown', summary: meta.summary || 'timeline change', state: timelineState(p) });
   if (h.undo.length > 100) h.undo.shift();
   h.redo = [];
 }
 function timeTravel(p, dir) {
   const h = history.get(p.id); const from = dir === 'undo' ? h?.undo : h?.redo, to = dir === 'undo' ? h?.redo : h?.undo;
   if (!from?.length) return false;
-  to.push(JSON.stringify({ clips: p.clips, markers: p.markers, tracks: p.tracks, trackLabels: p.trackLabels, width: p.width, height: p.height, fps: p.fps }));
-  Object.assign(p, JSON.parse(from.pop()));
-  return true;
+  const raw = from.pop();
+  const entry = raw?.state ? raw : { actor: 'unknown', summary: 'timeline change', state: typeof raw === 'string' ? JSON.parse(raw) : raw };
+  to.push({ actor: entry.actor, summary: entry.summary, state: timelineState(p) });
+  Object.assign(p, entry.state);
+  return entry;
 }
 
 function openBrowser(url) {
@@ -192,10 +195,29 @@ async function ensureWindow() {
 
 // ───────────────────────── tool results
 const text = (t) => ({ type: 'text', text: t });
-/** Everything the human did in the Frame window since Claude last looked. Appended to every tool result. */
-function userInput(p) {
+const sessions = new Map(); // MCP session id → { id, projectId }
+function getSession(id) {
+  if (!id) return null;
+  const key = String(id).slice(0, 80);
+  if (!sessions.has(key)) sessions.set(key, { id: key, projectId: null });
+  return sessions.get(key);
+}
+const callerKey = (session) => session?.id || 'legacy';
+
+/** Everything the human did in the Frame window since THIS caller last looked. Appended to every tool result. */
+function userInput(p, session) {
   if (!p) return '';
-  const items = p.inbox.splice(0); if (items.length) save(p);
+  p.inbox ||= []; p.inboxSeen ||= {};
+  const key = callerKey(session);
+  const from = p.inboxSeen[key] || 0;
+  const items = p.inbox.slice(from);
+  if (items.length || p.inboxSeen[key] == null) { p.inboxSeen[key] = p.inbox.length; save(p); }
+  if (p.inbox.length > 200) {
+    const drop = p.inbox.length - 200;
+    p.inbox.splice(0, drop);
+    for (const k of Object.keys(p.inboxSeen)) p.inboxSeen[k] = Math.max(0, (p.inboxSeen[k] || 0) - drop);
+    save(p);
+  }
   let s = '';
   if (items.length) s += `\n\n━━ FROM THE USER, VIA THE FRAME WINDOW (newest last) — act on this before continuing your plan ━━\n${items.map((i) => `• [${i.kind}] ${i.text}`).join('\n')}`;
   if (p.paused) s += `\n\n⏸ THE USER HAS PAUSED YOU. Do not make further edits or renders. Call frame_wait to wait for their instruction, or ask them in chat.`;
@@ -705,7 +727,7 @@ const handlers = {
   async frame_prompt_jobs(a) {const p=current(a.project_id);return [text(JSON.stringify(p.promptJobs||[]))];},
   async frame_revisions(a) {
     const p=current(a.project_id);
-    if(a.action==='revert'){const rs=revertRevision(p,a.revision_id,{loadEnv:loadEnv(p),beforeApply:()=>snapshot(p)},{type:'agent',name:a.agent||'Agent'});for(const r of rs)feed(p,{kind:'op',op:'revert_revision',revisionId:r.revision?.id,text:r.text,clipIds:r.clipIds,t:r.t,agent:a.agent});emit(p);return [text('Revision reverted through the shared editor.')];}
+    if(a.action==='revert'){const rs=revertRevision(p,a.revision_id,{loadEnv:loadEnv(p),beforeApply:()=>snapshot(p,{ actor: a.agent || 'Agent', summary: 'revision revert' })},{type:'agent',name:a.agent||'Agent'});for(const r of rs)feed(p,{kind:'op',op:'revert_revision',revisionId:r.revision?.id,text:r.text,clipIds:r.clipIds,t:r.t,agent:a.agent});emit(p);return [text('Revision reverted through the shared editor.')];}
     return [text(JSON.stringify((p.revisions||[]).slice(-Math.min(a.limit||20,100))))];
   },
 
@@ -717,7 +739,7 @@ const handlers = {
       const tracks = new Set(a.ops.map((o) => o.source_track || o.source || 'V1'));
       await awaitPrep(p, p.clips.filter((c) => tracks.has(c.track) && c.asset).map((c) => c.asset), ['transcript']);
     }
-    snapshot(p);
+    snapshot(p, { actor: a.agent || 'Agent', summary: a.summary || `edit batch (${a.ops.length} op${a.ops.length === 1 ? '' : 's'})` });
     const fast = a.fast === true, focuses = new Map(), touched = new Set();
     const feedEntries = [], revisions = [];
     const clipDelta = fast && a.ops.every(op => op.op === 'patch_graphic' ||
@@ -747,7 +769,7 @@ const handlers = {
   },
 
   async frame_cut_silence(a) {
-    const { why: w, project_id, ...args } = a;
+    const { why: w, project_id, _caller, ...args } = a;
     return handlers.frame_edit({ project_id, summary: a.dry_run ? 'Checking which pauses can be cut' : `Cutting dead air (${a.style || 'tight'})`, ops: [{ op: 'remove_silences', why: w || 'Remove dead air', ...args }] });
   },
 
@@ -806,7 +828,7 @@ const handlers = {
     feed(p, { kind: 'step', text: `Finished: ${step.title}`, stepId: step.id }); emit(p);
     let msg = `Rendered ${seconds}s ${move} (strength ${strength}) → ${assetSummary(p, asset)}${dm ? `\nDepth map: ${assetSummary(p, dm)}` : ''}`;
     if (a.place !== false) {
-      snapshot(p);
+      snapshot(p, { actor: 'Agent', summary: 'camera move' });
       const r = applyOp(p, { op: 'add_clip', asset: asset.id, track: a.track, start: a.start }, { loadEnv: loadEnv(p) });
       feed(p, { kind: 'op', op: 'add_clip', text: r.text, why: a.why || `Camera move on ${src.name}`, clipIds: r.clipIds, t: r.t }); emit(p, { focus: { clipIds: r.clipIds, t: r.t } });
       msg += `\n✓ ${r.text} [${r.clipIds.join(', ')}]`;
@@ -943,16 +965,19 @@ const handlers = {
     const until = Date.now() + Math.min(Number(a.timeout_s || 45), 50) * 1000;
     p.status = { state: 'waiting', label: 'Claude is waiting for you' }; emit(p);
     const wasPaused = p.paused;
-    while (Date.now() < until && !p.inbox.length && p.paused === wasPaused) await sleep(250);
-    return [text(p.inbox.length || p.paused !== wasPaused ? 'The user responded.' : 'No user input yet. Call frame_wait again to keep waiting, or continue if you were not paused.')];
+    const key = a._caller || 'legacy';
+    const seen = () => (p.inboxSeen?.[key] || 0);
+    while (Date.now() < until && p.inbox.length <= seen() && p.paused === wasPaused) await sleep(250);
+    return [text(p.inbox.length > seen() || p.paused !== wasPaused ? 'The user responded.' : 'No user input yet. Call frame_wait again to keep waiting, or continue if you were not paused.')];
   },
 
   async frame_history(a) {
     const p = current(a.project_id);
-    const ok = timeTravel(p, a.action === 'redo' ? 'redo' : 'undo');
-    if (ok) feed(p, { kind: 'op', op: a.action, text: a.action === 'redo' ? 'Redo' : 'Undo — timeline restored to the previous state', why: a.why });
+    const undone = timeTravel(p, a.action === 'redo' ? 'redo' : 'undo');
+    if (undone) feed(p, { kind: 'op', op: a.action, text: a.action === 'redo' ? 'Redo' : 'Undo — timeline restored to the previous state', why: a.why });
     emit(p);
-    return [text(`${ok ? 'Done.' : 'Nothing to ' + (a.action || 'undo') + '.'}\n\n${describe(p)}`)];
+    const who = undone ? `${a.action === 'redo' ? 'Redid' : 'Undid'} ${undone.actor}'s ${undone.summary}.` : `Nothing to ${a.action || 'undo'}.`;
+    return [text(`${undone ? 'Done. ' + who : who} Clip ids may have changed; re-read the timeline.\n\n${describe(p)}`)];
   },
 
   async frame_render(a) {
@@ -997,24 +1022,39 @@ const handlers = {
 
 const MUTATING = new Set(['frame_pack', 'frame_import', 'frame_edit', 'frame_cut_silence', 'frame_render', 'frame_step', 'frame_transcribe', 'frame_camera_move', 'frame_cutout']);
 let chain = Promise.resolve();
-async function callTool(name, args) {
+async function callTool(name, args, session) {
   const h = handlers[name];
   if (!h) return { content: [text(`Unknown tool ${name}`)], isError: true };
   const exec = async () => {
     lastCallAt = Date.now();
+    args = { ...(args || {}) };
+    // An MCP session stays on the project it started or reopened, even if another client changes the window's current project.
+    if (session?.projectId && !args.project_id && name !== 'frame_start') args.project_id = session.projectId;
+    args._caller = callerKey(session);
     let p = null;
     try { p = args.project_id ? load(args.project_id) : currentId ? load(currentId) : null; } catch {}
     if (p && name !== 'frame_wait' && p.status.state !== 'rendering') p.status = p.paused ? { state: 'paused', label: 'Paused by you' } : { state: 'active', label: 'Claude is editing' };
+    const projectForInbox = () => {
+      try {
+        if (args.project_id) return load(args.project_id);
+        if (session?.projectId) return load(session.projectId);
+        return currentId ? load(currentId) : p;
+      } catch { return p; }
+    };
     try {
-      const content = await h(args || {});
-      p = currentId ? load(currentId) : p;
+      const content = await h(args);
+      if (session && name === 'frame_start' && args.action !== 'list') {
+        const id = args.project_id || content.map((c) => c.text || '').join('\n').match(/\((p_[a-z0-9]+)\)/)?.[1];
+        if (id) session.projectId = id;
+      } else if (session && args.project_id) session.projectId = args.project_id;
+      p = projectForInbox();
       if (p && p.status.state === 'waiting') p.status = { state: 'active', label: 'Claude is editing' };
-      const extra = userInput(p);
+      const extra = userInput(p, session);
       if (extra) content.push(text(extra.trim()));
       return { content };
     } catch (e) {
-      p = currentId ? load(currentId) : p;
-      return { content: [text(`Error: ${e.message}${userInput(p)}`)], isError: true };
+      p = projectForInbox();
+      return { content: [text(`Error: ${e.message}${userInput(p, session)}`)], isError: true };
     }
   };
   // frame_wait must not block the queue (the user may act through the UI meanwhile; other sessions may call).
@@ -1039,7 +1079,7 @@ async function uiAction(b) {
     case 'ops': {
       const promptJob=promptRunner.validate(p,b);
       const author=promptJob?{type:'agent',name:promptJob.cursor,method:'Live canvas control'}:uiAuthor;
-      snapshot(p);
+      snapshot(p, { actor: 'user', summary: 'manual edit' });
       for (const op of b.ops || []) {
         try {
           const r = applyRevision(p, op, { loadEnv: loadEnv(p) }, author);
@@ -1055,7 +1095,7 @@ async function uiAction(b) {
       }
       break;
     }
-    case 'revert_revision': { const results=revertRevision(p,b.id,{loadEnv:loadEnv(p),beforeApply:()=>snapshot(p)},uiAuthor); for(const r of results)feed(p,{actor:'user',kind:'op',op:'revert_revision',revisionId:r.revision?.id,text:r.text,clipIds:r.clipIds,t:r.t}); break; }
+    case 'revert_revision': { const results=revertRevision(p,b.id,{loadEnv:loadEnv(p),beforeApply:()=>snapshot(p,{ actor: 'user', summary: 'revision revert' })},uiAuthor); for(const r of results)feed(p,{actor:'user',kind:'op',op:'revert_revision',revisionId:r.revision?.id,text:r.text,clipIds:r.clipIds,t:r.t}); break; }
     case 'undo': case 'redo': if (timeTravel(p, b.action)) { feed(p, { actor: 'user', kind: 'op', op: b.action, text: b.action === 'undo' ? 'Undo' : 'Redo' }); say('manual edit', `User pressed ${b.action}; re-read the timeline with frame_state.`); } break;
     case 'render': callTool('frame_render', { project_id: p.id, quality: b.quality, why: 'Requested from the Frame window' }); say('control', `User started a ${b.quality || 'final'} render from the Frame window.`); return { ok: true };
     case 'reveal': { const r = p.renders.find((x) => x.id === b.id); if (r?.file && fs.existsSync(r.file)) { if (process.platform === 'darwin') spawn('open', ['-R', r.file]); else if (process.platform === 'win32') spawn('explorer', [`/select,"${r.file}"`], { windowsVerbatimArguments: true }); else openBrowser(path.dirname(r.file)); } return { ok: true }; }
@@ -1130,7 +1170,7 @@ export function startDaemon() {
         return res.writeHead(404).end('not found');
       }
       if (req.method === 'POST') {
-        if (url.pathname === '/api/call') { const b = JSON.parse(await body(req)); return json(res, await callTool(b.name, b.arguments || {})); }
+        if (url.pathname === '/api/call') { const b = JSON.parse(await body(req)); return json(res, await callTool(b.name, b.arguments || {}, getSession(req.headers['x-frame-session']))); }
         if (url.pathname === '/api/ui') return json(res, await uiAction(JSON.parse(await body(req))));
         if (url.pathname === '/api/generating') return json(res, { ok: true, job: genUpdate(JSON.parse(await body(req, 1e5))) });
         if (url.pathname === '/api/generating/preview') {

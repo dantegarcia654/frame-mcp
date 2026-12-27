@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { EFFECTS, trackAt, placeRect, mapBox, effectTime } from '../ui/effects.js';
 import { buildGraph, fxFrames, fxFile } from './render.js';
 import { end } from './project.js';
-import { findChrome } from './text.js';
+import { findChrome, chromeHeadlessArgs } from './text.js';
 import { BASE, mkdirp, uid, round, run } from './util.js';
 
 const EFFECTS_JS = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'ui', 'effects.js');
@@ -202,8 +202,8 @@ async function drawOne(chrome, spec, files, out, onFrame) {
       jobs.set(id, job);
       const timer = setTimeout(() => job.finish(new Error(`headless Chrome drew ${job.received.size} of ${n} effect frames in ${Math.round(timeoutMs / 1000)}s and then stopped`)), timeoutMs);
       // A throwaway profile, so this never touches the user's own browser profile or sessions.
-      proc = spawn(chrome, ['--headless=new', '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--hide-scrollbars', '--mute-audio',
-        '--disable-background-timer-throttling', '--disable-renderer-backgrounding', `--user-data-dir=${profile}`, `${BASE}/fx-render.html?job=${id}`], { stdio: ['ignore', 'ignore', 'pipe'] });
+      proc = spawn(chrome, [...chromeHeadlessArgs(profile), '--mute-audio',
+        '--disable-background-timer-throttling', '--disable-renderer-backgrounding', `${BASE}/fx-render.html?job=${id}`], { stdio: ['ignore', 'ignore', 'pipe'] });
       let err = ''; proc.stderr.on('data', (d) => { err = (err + d).slice(-1200); });
       proc.on('error', (e) => job.finish(new Error('could not start headless Chrome: ' + e.message)));
       proc.on('exit', (code) => { if (jobs.has(id)) job.finish(new Error(`headless Chrome quit (${code}) after drawing ${job.received.size} of ${n} effect frames${err.trim() ? `: ${err.trim().split('\n').slice(-3).join(' | ')}` : ''}`)); });
